@@ -26,10 +26,30 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test:unit
-      - run: npm run test:integration
       # Load and run every published entry point from dist/ (ESM, CJS,
       # browser, node) — unit tests run on src/ and can't catch packaging bugs.
       - run: npm run test:dist
+
+  # The integration tests must run serially (see vitest.integration.config.ts),
+  # so they are split across machines instead.
+  integration:
+    name: integration (${{ matrix.os }}, ${{ matrix.shard }}/3)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npm run test:integration -- --shard=${{ matrix.shard }}/3
 
   golden-regression:
     name: golden regression
