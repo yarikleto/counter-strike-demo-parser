@@ -131,7 +131,7 @@ export function readChangedFieldIndicesAndDecode(
   flattenedProps: readonly FlattenedSendProp[],
   className: string,
   writeProp: (propIdx: number, value: PropertyValue) => void,
-): void {
+): readonly number[] {
   const total = flattenedProps.length;
   const newWay = reader.readBit() === 1;
 
@@ -156,16 +156,17 @@ export function readChangedFieldIndicesAndDecode(
     const value = decodeProp(reader, flattenedProps[idx]!);
     writeProp(idx, value);
   }
+  return indices;
 }
 
 /**
  * Read one entity's changed-prop list AND decode each prop value into
- * `entity`'s storage. Returns nothing; mutates the store.
+ * `entity`'s storage. Returns the changed flat-prop indices.
  *
  * Thin adapter over `readChangedFieldIndicesAndDecode`.
  */
-function readAndApplyChangedProps(reader: BitReader, entity: Entity): void {
-  readChangedFieldIndicesAndDecode(
+function readAndApplyChangedProps(reader: BitReader, entity: Entity): readonly number[] {
+  return readChangedFieldIndicesAndDecode(
     reader,
     entity.serverClass.flattenedProps,
     entity.serverClass.className,
@@ -176,12 +177,21 @@ function readAndApplyChangedProps(reader: BitReader, entity: Entity): void {
 }
 
 /**
+ * Bits used to encode a class ID. Source uses `ceil(log2(numClasses))`, with a
+ * floor of 1 for the (degenerate) one-class case.
+ */
+export function classIdBitsFor(serverClasses: ServerClassRegistry): number {
+  return Math.max(1, Math.ceil(Math.log2(Math.max(2, serverClasses.size))));
+}
+
+/**
  * Listener triple invoked synchronously by `decodePacketEntities`. The
  * decoder is otherwise side-effect-free; emission is the only observable.
  */
 export interface PacketEntitiesEmit {
   onCreate: (entity: Entity) => void;
-  onUpdate: (entity: Entity) => void;
+  /** `changed` lists the flat-prop indices this update wrote. */
+  onUpdate: (entity: Entity, changed: readonly number[]) => void;
   onDelete: (entity: Entity) => void;
 }
 
@@ -202,9 +212,7 @@ export function decodePacketEntities(
   const reader = new BitReader(data);
   const updatedEntries = msg.updatedEntries ?? 0;
 
-  // Bits to encode a class ID. Source uses `ceil(log2(numClasses))`, with a
-  // floor of 1 for the (degenerate) one-class case.
-  const classIdBits = Math.max(1, Math.ceil(Math.log2(Math.max(2, serverClassRegistry.size))));
+  const classIdBits = classIdBitsFor(serverClassRegistry);
 
   let prevEntityIndex = -1;
 
@@ -291,7 +299,7 @@ export function decodePacketEntities(
     if (entity === undefined) {
       throw new Error(`decodePacketEntities: update for unknown entity ${entityId}`);
     }
-    readAndApplyChangedProps(reader, entity);
-    emit.onUpdate(entity);
+    const changed = readAndApplyChangedProps(reader, entity);
+    emit.onUpdate(entity, changed);
   }
 }

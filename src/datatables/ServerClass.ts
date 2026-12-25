@@ -46,6 +46,13 @@ export interface FlattenedSendProp {
   /** Name of the SendTable this prop was defined in — used for excludes and debugging. */
   readonly sourceTableName: string;
   /**
+   * Which occurrence of `sourceTableName` within the class this prop belongs
+   * to, when the class embeds the same table several times (the animation
+   * layers of a CCSPlayer are 13+ copies of `DT_Animationlayer`). Counted in
+   * declaration order from 0.
+   */
+  readonly sourceTableIndex?: number;
+  /**
    * Element template for ARRAY-typed props. Set only when `prop.type ===
    * SendPropType.ARRAY` — otherwise undefined.
    *

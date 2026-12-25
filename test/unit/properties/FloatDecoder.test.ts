@@ -4,7 +4,7 @@
  * Each branch in `decodeFloat`'s flag-priority chain is exercised with a
  * hand-built bit pattern producing a known value. The quantized branch is
  * tested at the three boundary points (bits=0 → low, bits=denom → high,
- * bits=denom/2 → midpoint), plus ROUNDDOWN behavior.
+ * bits=denom/2 → midpoint), plus ROUNDDOWN / ROUNDUP behavior.
  */
 import { describe, it, expect } from "vitest";
 import { BitReader } from "../../../src/reader/BitReader.js";
@@ -124,36 +124,24 @@ describe("FloatDecoder — quantized linear map", () => {
     expect(v).toBeCloseTo((512 / 1023) * 1024, 6);
   });
 
-  it("ROUNDDOWN clips the top step (max bits no longer reaches highValue)", () => {
-    const buf = new Uint8Array([0xff, 0x03]);
-    const reader = new BitReader(buf);
-    const v = decodeFloat(
-      reader,
-      floatProp({
-        numBits: 10,
-        lowValue: 0,
-        highValue: 1024,
-        flags: SPropFlags.ROUNDDOWN,
-      }),
-    );
-    // range adjusted: 1024 - (1024/1023). bits=1023 → 0 + 1*adjusted.
-    const adjusted = 1024 - 1024 / 1023;
-    expect(v).toBeCloseTo(adjusted, 6);
-    expect(v).toBeLessThan(1024);
+  it("uses the networked range as is for ROUNDDOWN, which the server already adjusted", () => {
+    // How a real demo networks a 0..360 angle in 13 bits.
+    const highValue = 360 * (1 - 2 ** -13);
+    const prop = floatProp({ numBits: 13, lowValue: 0, highValue, flags: SPropFlags.ROUNDDOWN });
+    const max = decodeFloat(new BitReader(new Uint8Array([0xff, 0x1f])), prop);
+    expect(max).toBeCloseTo(highValue, 9);
+    // Step 2048 of 8192 is exactly a quarter turn.
+    const quarter = decodeFloat(new BitReader(new Uint8Array([0x00, 0x08])), prop);
+    expect(quarter).toBeCloseTo(90, 9);
   });
 
-  it("ROUNDUP shifts the low end up by one step", () => {
-    const reader = new BitReader(new Uint8Array(2));
-    const v = decodeFloat(
-      reader,
-      floatProp({
-        numBits: 10,
-        lowValue: 0,
-        highValue: 1024,
-        flags: SPropFlags.ROUNDUP,
-      }),
-    );
-    const step = 1024 / 1023;
-    expect(v).toBeCloseTo(step, 6);
+  it("uses the networked range as is for ROUNDUP", () => {
+    const prop = floatProp({
+      numBits: 10,
+      lowValue: 1,
+      highValue: 1024,
+      flags: SPropFlags.ROUNDUP,
+    });
+    expect(decodeFloat(new BitReader(new Uint8Array(2)), prop)).toBe(1);
   });
 });

@@ -4,7 +4,7 @@
  * Attaches to a `DemoParser` before `parseAll()` and records:
  *   - `startMoney` — the player's cash at `round_start`.
  *   - `endMoney`   — the player's cash at `round_end`.
- *   - `purchases`  — all `item_purchase` events for that player/round.
+ *   - `purchases`  — all `itemPurchased` events for that player/round.
  *   - `equipmentValue` — always 0 in v1.0 (no weapon→cost table yet).
  *
  * Why `round_start` for the start snapshot (not `round_freeze_end`):
@@ -18,7 +18,7 @@
  * `DemoResult.rounds` and `DamageMatrix`: `round_start` / `begin_new_match`
  * open a round (and take the start-money snapshot), `round_end` takes the
  * end-money snapshot and commits it. Purchases between rounds are dropped.
- * A player joining mid-round (an `item_purchase` with no snapshot for that
+ * A player joining mid-round (an `itemPurchased` with no snapshot for that
  * player) gets a best-effort entry with `startMoney: e.player.money` at the
  * time of purchase. A round whose start was never recorded has no
  * start-money snapshots.
@@ -29,7 +29,7 @@
 
 import type { DemoParser } from "../DemoParser.js";
 import type { Player } from "../state/Player.js";
-import type { ItemPurchaseEvent } from "../events/enrichers/itemPurchase.js";
+import type { ItemPurchasedEvent } from "../state/PurchaseTracker.js";
 import { RoundBuckets } from "./RoundBuckets.js";
 
 /**
@@ -52,8 +52,8 @@ export interface PlayerRoundEconomy {
    * purchases and any adjustments made during the round.
    */
   readonly endMoney: number;
-  /** All `item_purchase` events for this player during this round, in wire order. */
-  readonly purchases: ItemPurchaseEvent[];
+  /** All `itemPurchased` events for this player during this round, in wire order. */
+  readonly purchases: ItemPurchasedEvent[];
   /**
    * Total equipment value bought this round.
    *
@@ -69,7 +69,7 @@ interface MutableEconomy {
   readonly player: Player;
   readonly startMoney: number;
   endMoney: number;
-  readonly purchases: ItemPurchaseEvent[];
+  readonly purchases: ItemPurchasedEvent[];
   readonly equipmentValue: number;
 }
 
@@ -91,12 +91,12 @@ export class EconomyTracker {
 
   /**
    * Wire the tracker to a parser by subscribing to the round boundary
-   * events and `item_purchase`. Must be called before `parseAll()`.
+   * events and `itemPurchased`. Must be called before `parseAll()`.
    */
   attach(parser: DemoParser): void {
     this.parser = parser;
     this.rounds.attach(parser);
-    parser.on("item_purchase", (e) => this.onPurchase(e));
+    parser.on("itemPurchased", (e) => this.onPurchase(e));
   }
 
   /**
@@ -134,7 +134,7 @@ export class EconomyTracker {
     return roundMap;
   }
 
-  private onPurchase(e: ItemPurchaseEvent): void {
+  private onPurchase(e: ItemPurchasedEvent): void {
     // Between rounds (warmup, after the match): no round to file it under.
     const roundMap = this.rounds.openBucket;
     if (roundMap === undefined) return;

@@ -18,6 +18,7 @@
  */
 
 import {
+  CNETMsgSetConVar,
   CNETMsgStringCmd,
   CNETMsgTick,
   CSVCMsgClassInfo,
@@ -27,6 +28,8 @@ import {
   CSVCMsgPacketEntities,
   CSVCMsgSendTable,
   CSVCMsgServerInfo,
+  CSVCMsgSounds,
+  CSVCMsgTempEntities,
   CSVCMsgUpdateStringTable,
   CSVCMsgUserMessage,
   CSVCMsgVoiceData,
@@ -44,6 +47,9 @@ import {
 
 export type CNETMsg_Tick = CNETMsgTick;
 export const CNETMsg_Tick = CNETMsgTick;
+
+export type CNETMsg_SetConVar = CNETMsgSetConVar;
+export const CNETMsg_SetConVar = CNETMsgSetConVar;
 
 export type CNETMsg_StringCmd = CNETMsgStringCmd;
 export const CNETMsg_StringCmd = CNETMsgStringCmd;
@@ -76,6 +82,12 @@ export const CSVCMsg_GameEventList = CSVCMsgGameEventList;
 
 export type CSVCMsg_UserMessage = CSVCMsgUserMessage;
 export const CSVCMsg_UserMessage = CSVCMsgUserMessage;
+
+export type CSVCMsg_TempEntities = CSVCMsgTempEntities;
+export const CSVCMsg_TempEntities = CSVCMsgTempEntities;
+
+export type CSVCMsg_Sounds = CSVCMsgSounds;
+export const CSVCMsg_Sounds = CSVCMsgSounds;
 
 export type CSVCMsg_VoiceData = CSVCMsgVoiceData;
 export const CSVCMsg_VoiceData = CSVCMsgVoiceData;

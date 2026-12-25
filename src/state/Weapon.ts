@@ -41,6 +41,7 @@
  * Flattener emits the bare on-wire varName — flattening collapses the
  * dotted path. The bare name is what the runtime schema actually carries.
  */
+import { weaponNameForItemDefIndex } from "../enums/ItemDefinition.js";
 import type { Entity } from "../entities/Entity.js";
 
 /**
@@ -68,7 +69,8 @@ export interface WeaponSnapshot {
 }
 
 export class Weapon {
-  private readonly entity: Entity;
+  /** The underlying entity, for props without a getter: `weapon.entity.get(table, name)`. */
+  readonly entity: Entity;
 
   // Cached flat-prop indices (resolved once at construction). Reading the
   // same props by name on every getter would re-dereference the
@@ -120,6 +122,14 @@ export class Weapon {
   /** C++ class name of the underlying entity, e.g. `CAK47`. */
   get className(): string {
     return this.entity.serverClass.className;
+  }
+
+  /**
+   * Weapon name as in game events, e.g. `"ak47"`, `"m4a1_silencer"`, `"knife"`
+   * (every knife). `undefined` for item definitions this library does not know.
+   */
+  get name(): string | undefined {
+    return weaponNameForItemDefIndex(this.itemDefIndex);
   }
 
   /** Primary magazine count (current rounds loaded). */

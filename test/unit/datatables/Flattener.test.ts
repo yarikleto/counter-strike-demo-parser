@@ -305,3 +305,18 @@ describe("prioritySort — TASK-018 bucket-sweep priority sort", () => {
     expect(before).toBe(after);
   });
 });
+
+describe("repeated tables", () => {
+  it("numbers the copies of a table in declaration order", () => {
+    const registry = new SendTableRegistry();
+    registry.register(table("DT_Layer", [intProp("m_flWeight")]));
+    const root = table("DT_Root", [
+      dtProp("000", "DT_Layer"),
+      dtProp("001", "DT_Layer"),
+      dtProp("002", "DT_Layer"),
+    ]);
+    registry.register(root);
+    const flat = flattenSendTable(root, registry, new Set());
+    expect(flat.map((p) => p.sourceTableIndex)).toEqual([0, 1, 2]);
+  });
+});

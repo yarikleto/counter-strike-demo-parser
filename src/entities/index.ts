@@ -9,6 +9,7 @@
 export { Entity } from "./Entity.js";
 export { EntityList, MAX_EDICTS } from "./EntityList.js";
 export { decodePacketEntities } from "./PacketEntitiesDecoder.js";
+export { TempEntity, decodeTempEntities } from "./TempEntity.js";
 export type { PacketEntitiesEmit } from "./PacketEntitiesDecoder.js";
 export {
   EntityClassMismatchError,

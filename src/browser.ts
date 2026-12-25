@@ -54,7 +54,7 @@ export type {
 } from "./stringtables/SnapshotParser.js";
 export { decodeProp } from "./properties/index.js";
 export type { PropertyValue, Vector2, Vector3 } from "./properties/index.js";
-export { Entity, EntityList, MAX_EDICTS } from "./entities/index.js";
+export { Entity, EntityList, MAX_EDICTS, TempEntity } from "./entities/index.js";
 export {
   EntityClassMismatchError,
   StaleEntityError,
@@ -68,7 +68,9 @@ export {
   resolveHandle,
 } from "./state/index.js";
 export { SteamId, SteamIdParseError } from "./utils/SteamId.js";
-export type { TypedServerInfo } from "./state/index.js";
+export { SoundFlags } from "./packet/SoundsDecoder.js";
+export type { SoundData } from "./packet/SoundsDecoder.js";
+export type { ItemPurchasedEvent, TypedServerInfo } from "./state/index.js";
 export {
   Player,
   Weapon,
@@ -204,7 +206,8 @@ export { NO_PLAYER, hitBuffers } from "./convenience/HitRecorder.js";
 export type { PlayerHits } from "./convenience/HitRecorder.js";
 export { VoiceFlags, VoiceFormat, voiceBuffers, voiceFrame } from "./convenience/VoiceRecorder.js";
 export type { PlayerVoice } from "./convenience/VoiceRecorder.js";
-export { weaponNameForItemDefIndex } from "./enums/ItemDefinition.js";
+export { itemDefIndexForWeaponName, weaponNameForItemDefIndex } from "./enums/ItemDefinition.js";
+export { userMessageName } from "./enums/UserMessageName.js";
 export { MAX_COORD_INTEGER, readEntityOrigin } from "./state/EntityOrigin.js";
 
 // Streaming helpers (live `Player` references; use while parsing).

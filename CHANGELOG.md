@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
+## [0.5.0] — 2026-12-25
+
+State and events that until now needed
+[`demofile`](https://github.com/saul/demofile). Checked against demofile
+2.10.0 on the `de_nuke` fixture and five 93–130 MB club matches: player
+state, temporary entities, sound counts, console variables, server ticks and
+user message counts agree (demofile names knives by model, this library calls
+them all `knife`). Purchases differ on purpose: demofile also reports what
+the game counts at the start of a round, about 9 % of its purchases, although
+nobody paid for it, and it names the base weapon instead of the variant.
+
+### Added
+- `Entity.get(table, name, tableIndex?)` and `Entity.hasTable(table)`: exact
+  property lookup by SendTable, also for tables a class embeds several times,
+  such as the animation layers of a player (`DT_Animationlayer`, 0–14).
+- `Player`: `entity`, `activeWeapon`, `weapons`, `velocity`, `placeName`,
+  `flags`, `isOnGround`, `viewOffsetZ`, `isDucking`, `duckAmount`,
+  `isScoped`, `isSpotted`, `isDefusing`, `flashDuration`, `equipmentValue`,
+  `userId`, `userInfo`, `isBot`. `Weapon`: `entity`, `name`.
+- `DemoParser`: `playerByUserId()`, `entityByHandle()`, `conVars` and
+  `tickRate` (from the server info when the header has zeros).
+- Streaming events `tickEnd`, `serverTick`, `conVarChanged`,
+  `itemPurchased`, `tempEntity`, `sound` and `userMessage`. Temporary
+  entities and sounds are decoded only when something listens.
+- Exports: `TempEntity`, `SoundFlags`, `userMessageName()`,
+  `itemDefIndexForWeaponName()` and the types `SoundData` and
+  `ItemPurchasedEvent`.
+
+### Changed
+- **Breaking:** `EconomyTracker` purchases are `ItemPurchasedEvent`s
+  (`{ tick, player, item, itemDefIndex }`) instead of `ItemPurchaseEvent`s.
+  There and in `demo.rounds[].players[].economy.purchases`, items are named
+  `ak47`, `vesthelm` or `defuser` instead of `weapon_ak47`,
+  `item_assaultsuit` or `item_defuser`.
+- `parser.players` and `parser.weapons` return the same overlay object for an
+  entity as long as it exists.
+- `parser.weapons` lists the entities that inherit `DT_BaseCombatWeapon`
+  instead of those with an `m_iClip1` property.
+
+### Fixed
+- Purchases were empty on GOTV demos, which lack the `item_purchase` game
+  event. They now come from the players' networked purchase counters
+  (1.2–2.0k per club match, every one of them paid for).
+- Floats networked with `SPROP_ROUNDDOWN` or `SPROP_ROUNDUP`, such as entity
+  rotations, bullet angles and animation cycles, were up to one step
+  (1 / 2^bits of the range) off, because the rounding was applied twice.
+
+### Performance
+- Against 0.4.0 (Apple M5, Node 22, 13–15 runs, median, `de_nuke` fixture /
+  club `de_dust2`): streaming without the new events −1.4 % / +0.6 %;
+  `parseDemo()` +3.2 % / +3.8 % (about 25 ms), the price of the purchases it
+  now contains.
+
 ## [0.4.0] — 2026-11-15
 
 ### Added

@@ -27,6 +27,7 @@ export { Player } from "./Player.js";
 export type { Vector3, ViewAngle, PlayerSnapshot } from "./Player.js";
 export { Weapon } from "./Weapon.js";
 export type { WeaponSnapshot } from "./Weapon.js";
+export type { ItemPurchasedEvent } from "./PurchaseTracker.js";
 export { PlayerResource, MAX_PLAYER_SLOTS } from "./PlayerResource.js";
 export type { PlayerResourceSnapshot } from "./PlayerResource.js";
 export { Team } from "./Team.js";

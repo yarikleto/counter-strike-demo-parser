@@ -35,7 +35,7 @@
  * captured at event time, kills and bomb events are the shared records
  * produced by {@link EventRecorder}, and per-player economy is captured
  * here — money of every T/CT player when the round opens and when it ends,
- * plus their `item_purchase`s — so it lines up with `rounds[i]` exactly.
+ * plus their purchases — so it lines up with `rounds[i]` exactly.
  */
 import type { DemoParser } from "../DemoParser.js";
 import type { RoundEndReason } from "../enums/RoundEndReason.js";
@@ -46,7 +46,7 @@ import type { RoundStartEvent } from "../events/enrichers/roundStart.js";
 import type { RoundEndEvent } from "../events/enrichers/roundEnd.js";
 import type { RoundMvpEvent } from "../events/enrichers/roundMvp.js";
 import type { BeginNewMatchEvent } from "../events/enrichers/beginNewMatch.js";
-import type { ItemPurchaseEvent } from "../events/enrichers/itemPurchase.js";
+import type { ItemPurchasedEvent } from "../state/PurchaseTracker.js";
 import { PlayerRoster } from "./PlayerRoster.js";
 import type { PlayerRef } from "./PlayerRoster.js";
 import type { BombRecord, KillRecord } from "./records.js";
@@ -194,7 +194,7 @@ export class ConvenienceRoundTracker {
     parser.on("round_freeze_end", () => this.onFreezeEnd());
     parser.on("player_hurt", (e) => this.onHurt(e));
     parser.on("round_mvp", (e) => this.onMvp(e));
-    parser.on("item_purchase", (e) => this.onItemPurchase(e));
+    parser.on("itemPurchased", (e) => this.onItemPurchase(e));
   }
 
   /** Return the accumulated list of completed `RoundSummary` objects. */
@@ -310,7 +310,7 @@ export class ConvenienceRoundTracker {
     if (lastRound !== undefined) lastRound.mvp = mvp;
   }
 
-  onItemPurchase(e: ItemPurchaseEvent): void {
+  onItemPurchase(e: ItemPurchasedEvent): void {
     if (this.current === null) return;
     const stats = this.statsForPlayer(e.player);
     if (stats.economy === undefined) {
