@@ -13,6 +13,9 @@ export default defineConfig({
     maxWorkers: 1,
     fileParallelism: false,
     testTimeout: 60000,
+    // Several files parse the demo in a setup hook; the default 10s is too
+    // short for that on slow CI runners.
+    hookTimeout: 60000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
