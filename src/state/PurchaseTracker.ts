@@ -4,7 +4,10 @@
  * GOTV demos do not carry the `item_purchase` game event (0 occurrences on
  * every real demo tested). What they do carry is
  * `CCSPlayer.m_iWeaponPurchasesThisRound`: one counter per item, reset every
- * round. A counter that goes up is a purchase.
+ * round. A counter that goes up is a purchase, except in the tick a round
+ * starts: there the game counts what players still carry or get for free, so
+ * that it falls under the purchase limits. On six real matches none of those
+ * 907 counts cost money, and all 8697 others did.
  *
  * The counters know only the base weapon of a loadout slot (an M4A1-S counts
  * as an M4A4, a USP-S as a P2000), so a purchase is reported at the end of
@@ -16,7 +19,6 @@ import type { ServerClass } from "../datatables/ServerClass.js";
 import { propsOfTable } from "../entities/propIndex.js";
 import type { Player } from "./Player.js";
 import { itemDefIndexForWeaponName, weaponNameForItemDefIndex } from "../enums/ItemDefinition.js";
-import { TeamSide } from "../enums/TeamSide.js";
 
 const PURCHASES_TABLE = "m_iWeaponPurchasesThisRound";
 
@@ -50,9 +52,6 @@ const VARIANTS: Readonly<Record<number, readonly number[]>> = {
   33: [23], // MP7 -> MP5-SD
 };
 
-const MOLOTOV = 46;
-const INCENDIARY = 48;
-
 interface Pending {
   readonly tick: number;
   readonly player: Player;
@@ -72,6 +71,7 @@ export class PurchaseTracker {
     { userId: number | undefined; counts: Map<number, number> }
   >();
   private pending: Pending[] = [];
+  private roundStarted = false;
 
   /** `playerOf` returns the overlay of a player entity. */
   constructor(private readonly playerOf: (entity: Entity) => Player) {}
@@ -136,11 +136,19 @@ export class PurchaseTracker {
     this.compare(entity, tick, touched);
   }
 
-  /** Report the purchases collected since the last call. */
+  /** A round started in the current tick, so its counts are not purchases. */
+  onRoundStart(): void {
+    this.roundStarted = true;
+  }
+
+  /** The tick is over: report its purchases. */
   flush(emit: (event: ItemPurchasedEvent) => void): void {
+    const { roundStarted } = this;
+    this.roundStarted = false;
     if (this.pending.length === 0) return;
     const pending = this.pending;
     this.pending = [];
+    if (roundStarted) return;
     for (const { tick, player, itemDefIndex: base } of pending) {
       const itemDefIndex = resolveVariant(base, player);
       emit(Object.freeze({ tick, player, item: purchasedItemName(itemDefIndex), itemDefIndex }));
@@ -197,10 +205,6 @@ export function purchaseFromEvent(
 
 /** Which weapon of the loadout slot the buyer actually got. */
 function resolveVariant(base: number, player: Player): number {
-  // Either id can stand for the fire grenade of the buyer's own side.
-  if (base === MOLOTOV || base === INCENDIARY) {
-    return player.team === TeamSide.CT ? INCENDIARY : MOLOTOV;
-  }
   const variants = VARIANTS[base];
   if (variants === undefined) return base;
   const held = player.weapons.map((weapon) => weapon.itemDefIndex);

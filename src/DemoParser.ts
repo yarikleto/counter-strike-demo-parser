@@ -1408,6 +1408,10 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       }
       return;
     }
+    if (name === "round_start") {
+      this.purchases.onRoundStart();
+      return;
+    }
     if (name !== "item_purchase" || this.listenerCount("itemPurchased") === 0) return;
     // Only demos without the purchase counters need the event.
     if (typeof data.userid !== "number" || typeof data.weapon !== "string") return;

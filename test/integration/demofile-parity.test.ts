@@ -1,7 +1,7 @@
 /**
  * State and messages that `demofile` offers and applications moving from it
  * rely on. The totals were cross-checked against demofile 2.10.0 on this
- * fixture: both libraries report exactly these numbers.
+ * fixture: apart from purchases, both libraries report exactly these numbers.
  */
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -20,6 +20,9 @@ describe.skipIf(!fixtureAvailable)("demofile parity on de_nuke.dem", () => {
   const problems: string[] = [];
   const announced = new Map<string, string>();
   let soundsWithoutName = 0;
+  let unpaid = 0;
+  const buyers: Player[] = [];
+  const money = new Map<number, number>();
   let bullet: { player: Player | undefined; origin: unknown } | undefined;
   let sampled = 0;
   let sawVelocity = false;
@@ -29,6 +32,7 @@ describe.skipIf(!fixtureAvailable)("demofile parity on de_nuke.dem", () => {
     parser.on("parserError", (e) => problems.push(e.message));
     parser.on("itemPurchased", (e) => {
       counts.purchases++;
+      buyers.push(e.player);
       items.set(e.item, (items.get(e.item) ?? 0) + 1);
     });
     parser.on("tempEntity", ({ entity }) => {
@@ -51,6 +55,10 @@ describe.skipIf(!fixtureAvailable)("demofile parity on de_nuke.dem", () => {
     parser.on("conVarChanged", ({ name, value }) => announced.set(name, value));
     parser.on("tickEnd", (tick) => {
       tickEnds.push(tick);
+      for (const buyer of buyers.splice(0)) {
+        if (buyer.money >= (money.get(buyer.slot) ?? 0)) unpaid++;
+      }
+      for (const player of parser.players) money.set(player.slot, player.money);
       if (tick % 4096 !== 0) return;
       for (const player of parser.players) {
         if (player.userId === undefined) continue;
@@ -71,9 +79,12 @@ describe.skipIf(!fixtureAvailable)("demofile parity on de_nuke.dem", () => {
     parser.parseAll();
   });
 
-  it("reports the same totals as demofile", () => {
+  it("reports the totals demofile does, and only purchases that were paid for", () => {
     expect(problems).toEqual([]);
-    expect(counts.purchases).toBe(1302);
+    // demofile reports 1302: it also counts what the game gives or carries over
+    // when a round starts, which costs nothing.
+    expect(counts.purchases).toBe(1134);
+    expect(unpaid).toBe(0);
     expect(counts.sounds).toBe(60615);
     expect(counts.serverTicks).toBe(99503);
     expect(tempClasses.get("CTEFireBullets")).toBe(5817);
@@ -84,14 +95,14 @@ describe.skipIf(!fixtureAvailable)("demofile parity on de_nuke.dem", () => {
   it("names purchases like the rest of the library", () => {
     expect(items.get("ak47")).toBe(38);
     expect(items.get("vesthelm")).toBe(189);
-    expect(items.get("defuser")).toBe(62);
+    expect(items.get("defuser")).toBe(40);
     expect([...items.keys()].filter((name) => /^(item|weapon)_/.test(name))).toEqual([]);
   });
 
   it("files purchases under the rounds of DemoResult", async () => {
     const { rounds } = await DemoParser.parse(FIXTURE);
     const bought = rounds.flatMap((r) => r.players.flatMap((p) => p.economy?.purchases ?? []));
-    expect(bought.length).toBeGreaterThan(1200);
+    expect(bought.length).toBeGreaterThan(1050);
     expect(bought).toContain("ak47");
   });
 

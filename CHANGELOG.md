@@ -12,9 +12,11 @@ public surface stabilises.
 State and events that until now needed
 [`demofile`](https://github.com/saul/demofile). Checked against demofile
 2.10.0 on the `de_nuke` fixture and five 93–130 MB club matches: player
-state, purchases, temporary entities, sound counts, console variables, server
-ticks and user message counts agree (demofile names knives by model, this
-library calls them all `knife`).
+state, temporary entities, sound counts, console variables, server ticks and
+user message counts agree (demofile names knives by model, this library calls
+them all `knife`). Purchases differ on purpose: demofile also reports what
+the game counts at the start of a round, about 9 % of its purchases, although
+nobody paid for it, and it names the base weapon instead of the variant.
 
 ### Added
 - `Entity.get(table, name, tableIndex?)` and `Entity.hasTable(table)`: exact
@@ -47,7 +49,7 @@ library calls them all `knife`).
 ### Fixed
 - Purchases were empty on GOTV demos, which lack the `item_purchase` game
   event. They now come from the players' networked purchase counters
-  (1.2–2.2k per club match).
+  (1.2–2.0k per club match, every one of them paid for).
 - Floats networked with `SPROP_ROUNDDOWN` or `SPROP_ROUNDUP`, such as entity
   rotations, bullet angles and animation cycles, were up to one step
   (1 / 2^bits of the range) off, because the rounding was applied twice.

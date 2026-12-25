@@ -110,15 +110,29 @@ describe("PurchaseTracker", () => {
     expect(t.flush()).toEqual([{ tick: 1, item: "m4a1", itemDefIndex: 16 }]);
   });
 
-  it.each([
-    [2, "molotov"],
-    [3, "incgrenade"],
-  ])("names the fire grenade of team %i %s, whichever counter moved", (team, item) => {
-    const t = setup({ team });
+  it("does not report what the game counts when a round starts", () => {
+    const t = setup();
     t.create();
+    t.update(43, 1);
     t.update(46, 1);
-    t.update(48, 1);
-    expect(t.flush().map((e) => e.item)).toEqual([item, item]);
+    t.update(48, 1); // a carried molotov counts as both fire grenades
+    t.tracker.onRoundStart();
+    expect(t.flush()).toEqual([]);
+    // The same tick's counts are remembered, so the next purchase is one step.
+    t.update(43, 2, 9);
+    expect(t.flush()).toEqual([{ tick: 9, item: "flashbang", itemDefIndex: 43 }]);
+  });
+
+  it.each([
+    [46, "molotov"],
+    [48, "incgrenade"],
+  ])("names fire grenade %i %s, whatever the buyer's team", (id, item) => {
+    for (const team of [2, 3]) {
+      const t = setup({ team });
+      t.create();
+      t.update(id, 1);
+      expect(t.flush().map((e) => e.item)).toEqual([item]);
+    }
   });
 });
 
