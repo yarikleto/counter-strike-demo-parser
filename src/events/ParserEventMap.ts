@@ -31,6 +31,9 @@ import type { EventDescriptorTable } from "./EventDescriptorTable.js";
 import type { ChatMessage } from "./UserMessageDecoder.js";
 import type { Player } from "../state/Player.js";
 import type { Entity } from "../entities/Entity.js";
+import type { TempEntity } from "../entities/TempEntity.js";
+import type { SoundData } from "../packet/SoundsDecoder.js";
+import type { ItemPurchasedEvent } from "../state/PurchaseTracker.js";
 import type { StringTable } from "../stringtables/StringTable.js";
 import type { StringTableEntry } from "../stringtables/StringTable.js";
 import type { DecodedStringTableSnapshot } from "../stringtables/SnapshotParser.js";
@@ -217,6 +220,59 @@ export interface Tier3EventMap {
    * Use it to sample per-tick state (positions, health) consistently.
    */
   frameEnd: number;
+  /**
+   * Fired once per tick, after its last frame. Differs from `frameEnd` only
+   * where several frames share a tick (signon). `parser.currentTick` still
+   * is the tick that ended.
+   */
+  tickEnd: number;
+  /**
+   * The server's own tick counter (`CNETMsg_Tick`). The server was already
+   * running when the recording began, so it is ahead of the demo's ticks;
+   * times such as `gameRules.roundStartTime` are on the server's clock.
+   */
+  serverTick: { readonly tick: number; readonly serverTick: number };
+  /**
+   * A console variable was set, by `CNETMsg_SetConVar` or a `server_cvar`
+   * game event. `parser.conVars` already has the new value; `oldValue` is
+   * `undefined` the first time.
+   */
+  conVarChanged: {
+    readonly tick: number;
+    readonly name: string;
+    readonly value: string;
+    readonly oldValue: string | undefined;
+  };
+  /**
+   * A player bought something. Derived from the players' networked purchase
+   * counters, because GOTV demos lack the `item_purchase` game event; demos
+   * without the counters fall back to that event. Fires once per item.
+   */
+  itemPurchased: ItemPurchasedEvent;
+  /**
+   * A one-shot effect: fired bullets (`CTEFireBullets`), blood and impacts
+   * (`CTEEffectDispatch`), decals and more. The entity is safe to keep.
+   */
+  tempEntity: { readonly tick: number; readonly entity: TempEntity };
+  /**
+   * The server played, changed or stopped a sound (see `SoundFlags`).
+   * `file` is its path from the `soundprecache` table as networked, i.e.
+   * possibly with Source's prefix characters such as `)`; `undefined` for
+   * sounds given by `scriptHash`.
+   */
+  sound: SoundData & { readonly tick: number; readonly file: string | undefined };
+  /**
+   * Any user message (chat, HUD text, damage reports, ...), undecoded.
+   * `name` is Valve's name without `CS_UM_`, e.g. `"SayText2"`; `undefined`
+   * for unknown ids. `data` is a view into the parser's buffer: copy it to
+   * keep it. Chat also arrives decoded as `chatMessage`.
+   */
+  userMessage: {
+    readonly tick: number;
+    readonly id: number;
+    readonly name: string | undefined;
+    readonly data: Uint8Array;
+  };
   /** Emitted when an entity is created via `CSVCMsg_PacketEntities`. */
   entityCreated: Entity;
   /** Emitted when an entity is updated via `CSVCMsg_PacketEntities`. */

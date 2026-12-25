@@ -25,6 +25,9 @@ included), ESM-first with CJS dual export, no native dependencies.
 - Replay-ready: columnar player positions (with view angles, health, armor,
   money, active weapon), every shot and hit, grenade throws, trajectories and
   effects, bomb events with positions and sites, all in world coordinates.
+- Everything a 3D replay needs while streaming: any networked property,
+  animation layers, bullets, blood, decals, sounds, console variables and raw
+  user messages.
 - Opt-in voice: every player's voice packets with speaker, timing and the
   raw CELT frames, ready for a decoder.
 - Progress reporting and cancellation (`onProgress`, `AbortSignal`).
@@ -389,6 +392,60 @@ per voice message with the speaker (`client`, `xuid`, `player`), the
 sequence fields above and the payload (a view into the parser's buffer:
 copy it to keep it).
 
+These events have no equivalent among the game events:
+
+| Event | Payload |
+|---|---|
+| `tickEnd` | The tick. Once per tick, after everything in it was applied. |
+| `itemPurchased` | `{ tick, player, item, itemDefIndex }`: one per item bought, with names like `ak47`, `vesthelm` or `defuser`. Read from networked counters, because GOTV demos lack the `item_purchase` game event. |
+| `tempEntity` | `{ tick, entity }`: fired bullets (`CTEFireBullets`), blood and impacts (`CTEEffectDispatch`), decals and other one-shot effects. |
+| `sound` | `{ tick, file, scriptHash, entityId, position, volume, pitch, soundLevel, channel, flags }`. Test `flags` with `SoundFlags`: a set flag stops or changes a playing sound. |
+| `conVarChanged` | `{ tick, name, value, oldValue }`. The current values are in `parser.conVars`. |
+| `serverTick` | `{ tick, serverTick }`: the server's own clock next to the demo's. |
+| `userMessage` | `{ tick, id, name, data }`: every user message, undecoded. `data` is a view into the parser's buffer. |
+
+Temporary entities and sounds are decoded only when something listens for
+them.
+
+#### Players, weapons and raw properties
+
+Besides position, view angle, health, armor and money, a `Player` has
+`velocity`, `placeName`, `flags`, `isOnGround`, `isDucking`, `duckAmount`,
+`viewOffsetZ`, `isScoped`, `isSpotted`, `isDefusing`, `flashDuration`,
+`equipmentValue`, `userId`, `isBot`, `activeWeapon` and `weapons`. A value the
+demo does not network is `undefined`. `weapon.name` is the name game events
+use, without `weapon_` (every knife is `knife`; `itemDefIndex` tells them
+apart).
+
+Anything without a getter is available by SendTable and property name:
+
+```typescript
+import { DemoParser } from "counter-strike-demo-parser";
+
+const parser = DemoParser.fromFile("match.dem");
+
+parser.on("tickEnd", () => {
+  for (const player of parser.players) {
+    const bodyYaw = player.entity.get("DT_CSPlayer", "m_flLowerBodyYawTarget");
+    // Tables that a class embeds several times are numbered from 0.
+    const layer3 = player.entity.get("DT_Animationlayer", "m_flWeight", 3);
+  }
+});
+parser.on("tempEntity", ({ entity }) => {
+  if (entity.className !== "CTEFireBullets") return;
+  const origin = entity.get("DT_TEFireBullets", "m_vecOrigin");
+});
+parser.on("gameEvent", ({ name, data }) => {
+  if (name === "player_jump") console.log(parser.playerByUserId(Number(data.userid))?.name);
+});
+
+parser.parseAll();
+console.log(parser.tickRate, parser.conVars.get("mp_maxrounds"));
+```
+
+`parser.entityByHandle(handle)` follows networked handles such as
+`m_hOwnerEntity`.
+
 Standalone streaming helpers: `DamageMatrix`, `EconomyTracker` and
 `GrenadeTrajectoryTracker`. Attach one to a parser before `parseAll()`.
 Per-round indices of `DamageMatrix` and `EconomyTracker` match
@@ -407,7 +464,7 @@ toward `score`. Deciding which restart starts "the" match is up to you.
 
 ## Status
 
-`v0.4.0`. Validated on the 5v5 `de_nuke` fixture and on 128-tick GOTV demos
+`v0.5.0`. Validated on the 5v5 `de_nuke` fixture and on 128-tick GOTV demos
 of community-server matches with up to 21 players, and bit-identical to
 `demoinfocs-golang` on the kill stream of the fixture. The public API may still change before `1.0`; see the
 [changelog](./CHANGELOG.md) for breaking changes.

@@ -15,26 +15,14 @@
  *   9. SPROP_CELL_COORD_INT → readBitCellCoord(numBits, integral=true, lowPrecision=false)
  *  10. quantized            → linear map of `numBits` bits to [low, high]
  *
- * Quantized formula (matches Source's `DT_GetHighLowFromBits` in
- * `dt_common.h` and demoinfocs's quantized branch):
+ * Quantized formula:
  *
- *   range  = highValue - lowValue
- *   denom  = (1 << numBits) - 1
- *   if (flags & ROUNDDOWN):
- *     // Encoder rounded down. The top quantization step is unreachable;
- *     // the maximum encoded bits represent (highValue - step).
- *     range -= range / denom
- *   else if (flags & ROUNDUP):
- *     // Mirror image: the bottom step represents (lowValue + step).
- *     lowValue += range / denom
- *     range -= range / denom
- *   bits = readBits(numBits)
- *   value = lowValue + (bits / denom) * range
+ *   bits  = readBits(numBits)
+ *   value = lowValue + (bits / ((1 << numBits) - 1)) * (highValue - lowValue)
  *
- * The architect's pre-mortem flagged ROUNDDOWN/ROUNDUP as a likely failure
- * mode (positions match to ~6 decimal places but not bit-for-bit). This
- * implementation matches Source's exact formula. The TASK-026 integration
- * test against demoinfocs will be the ground truth.
+ * ROUNDDOWN / ROUNDUP need no handling here: the server already moved the
+ * range by one step before networking it. A 13-bit ROUNDDOWN angle arrives
+ * with highValue 359.956..., which is 360 * (1 - 2^-13), not with 360.
  */
 import type { BitReader } from "../reader/BitReader.js";
 import type { FlattenedSendProp } from "../datatables/ServerClass.js";
@@ -76,20 +64,7 @@ export function decodeFloat(reader: BitReader, prop: FlattenedSendProp): number 
 }
 
 function decodeQuantizedFloat(reader: BitReader, prop: FlattenedSendProp): number {
-  const { numBits, lowValue, highValue, flags } = prop.prop;
-
-  const denom = (1 << numBits) - 1;
-  let low = lowValue;
-  let range = highValue - lowValue;
-
-  if ((flags & SPropFlags.ROUNDDOWN) !== 0) {
-    range -= range / denom;
-  } else if ((flags & SPropFlags.ROUNDUP) !== 0) {
-    const step = range / denom;
-    low += step;
-    range -= step;
-  }
-
+  const { numBits, lowValue, highValue } = prop.prop;
   const bits = reader.readBits(numBits);
-  return low + (bits / denom) * range;
+  return lowValue + (bits / ((1 << numBits) - 1)) * (highValue - lowValue);
 }

@@ -32,7 +32,9 @@ import type { DemoHeader } from "./frame/header.js";
 import { iterateFrames } from "./frame/FrameParser.js";
 import type { Frame } from "./frame/FrameParser.js";
 import { MessageDispatcher } from "./packet/MessageDispatch.js";
+import { CNETMsg_SetConVar, CSVCMsg_TempEntities } from "./proto/index.js";
 import type {
+  CNETMsg_Tick,
   CSVCMsg_CreateStringTable,
   CSVCMsg_GameEvent,
   CSVCMsg_GameEventList,
@@ -54,7 +56,14 @@ import { parseStringTableEntries } from "./stringtables/StringTableParser.js";
 import { decompressSnappy } from "./stringtables/Compression.js";
 import { parseStringTableSnapshot } from "./stringtables/SnapshotParser.js";
 import type { DecodedSnapshotTable } from "./stringtables/SnapshotParser.js";
-import { EntityList, decodePacketEntities } from "./entities/index.js";
+import { EntityList, decodePacketEntities, decodeTempEntities } from "./entities/index.js";
+import type { Entity } from "./entities/Entity.js";
+import { hasTable } from "./entities/propIndex.js";
+import { NETMessages, SVCMessages } from "./generated/netmessages.js";
+import { decodeSounds } from "./packet/SoundsDecoder.js";
+import { resolveHandle } from "./state/EntityHandle.js";
+import { PurchaseTracker, purchaseFromEvent } from "./state/PurchaseTracker.js";
+import { userMessageName } from "./enums/UserMessageName.js";
 import { buildServerInfo } from "./state/ServerInfo.js";
 import type { TypedServerInfo } from "./state/ServerInfo.js";
 import { Player } from "./state/Player.js";
@@ -68,6 +77,7 @@ import { UserInfoIndex } from "./state/userInfoIndex.js";
 import { buildDescriptorTable } from "./events/EventDescriptorTable.js";
 import type { EventDescriptorTable } from "./events/EventDescriptorTable.js";
 import { decodeGameEvent } from "./events/GameEventDecoder.js";
+import type { DecodedGameEvent } from "./events/GameEventDecoder.js";
 import { enricherTable } from "./events/enrichers/index.js";
 import { buildEnricherContext } from "./events/EnricherContext.js";
 import { decodeChatMessage } from "./events/UserMessageDecoder.js";
@@ -112,11 +122,23 @@ interface ParseSession {
   readonly reader: ByteReader;
   readonly dispatcher: MessageDispatcher;
   readonly frames: Generator<Frame>;
+  /** Whether any frame has been read, i.e. `currentTick` is a real tick. */
+  started: boolean;
   done: boolean;
 }
 
 /** Frames processed between clock checks in {@link DemoParser.parseAllAsync}. */
 const FRAMES_PER_CLOCK_CHECK = 256;
+
+/**
+ * Table every weapon class (CWeapon*, CC4, CKnife, ...) inherits. Checking it
+ * identifies weapons without enumerating class names.
+ */
+const WEAPON_TABLE = "DT_BaseCombatWeapon";
+
+function isWeapon(entity: Entity): boolean {
+  return hasTable(entity.serverClass, WEAPON_TABLE);
+}
 
 export class DemoParser extends TypedEventEmitter<ParserEventMap> {
   private readonly buffer: Uint8Array;
@@ -147,6 +169,14 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * `StaleEntityError` on read (per ADR-004), which is the right loudness.
    */
   private _playersCache: Player[] | null = null;
+  /**
+   * One overlay per entity for its whole life, so `player.activeWeapon`,
+   * `player.weapons` and `parser.weapons` return identical objects.
+   */
+  private readonly playerOverlays = new WeakMap<Entity, Player>();
+  private readonly weaponOverlays = new WeakMap<Entity, Weapon>();
+  private readonly _conVars = new Map<string, string>();
+  private readonly purchases = new PurchaseTracker((entity) => this.playerOf(entity));
   private _weaponsCache: Weapon[] | null = null;
   private _teamsCache: Team[] | null = null;
   /**
@@ -274,12 +304,9 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    */
   get players(): Player[] {
     if (this._playersCache !== null) return this._playersCache;
-    const userInfoIndex = this.userInfoIndex;
     const out: Player[] = [];
-    for (const [id, entity] of this._entities.entries()) {
-      if (entity.serverClass.className === "CCSPlayer") {
-        out.push(new Player(id, entity, userInfoIndex));
-      }
+    for (const [, entity] of this._entities.entries()) {
+      if (entity.serverClass.className === "CCSPlayer") out.push(this.playerOf(entity));
     }
     this._playersCache = out;
     return out;
@@ -287,23 +314,84 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
 
   /**
    * Live `Weapon` overlays for every weapon entity currently in the entity
-   * list. Filter heuristic: any entity whose ServerClass exposes
-   * `m_iClip1` in its flattened-prop schema is a weapon. This is a
-   * structural check — it sidesteps the long enumeration of CWeapon*
+   * list: any entity whose ServerClass inherits `DT_BaseCombatWeapon`. This
+   * is a structural check — it sidesteps the long enumeration of CWeapon*
    * subclasses and stays correct as new guns are added in CSGO updates.
    */
   get weapons(): Weapon[] {
     if (this._weaponsCache !== null) return this._weaponsCache;
     const out: Weapon[] = [];
     for (const [, entity] of this._entities.entries()) {
-      const hasClip1 = entity.serverClass.flattenedProps.some((p) => p.prop.varName === "m_iClip1");
-      if (hasClip1) {
-        out.push(new Weapon(entity));
-      }
+      if (isWeapon(entity)) out.push(this.weaponOf(entity));
     }
     this._weaponsCache = out;
     return out;
   }
+
+  /**
+   * The connected player with this game-event `userid`, or `undefined` if
+   * they left or have no player entity.
+   */
+  playerByUserId(userId: number): Player | undefined {
+    const slot = this.userInfoIndex.entitySlotForUserId(userId);
+    if (slot === undefined) return undefined;
+    // userinfo slots are 0-based; players occupy entity ids 1..64.
+    const entity = this._entities.get(slot + 1);
+    return entity?.serverClass.className === "CCSPlayer" ? this.playerOf(entity) : undefined;
+  }
+
+  /**
+   * The entity a networked handle (`m_hOwnerEntity`, `m_hThrower`, ...)
+   * points at, or `undefined` if it is invalid or its entity is gone.
+   */
+  entityByHandle(handle: number): Entity | undefined {
+    return resolveHandle(this._entities, handle);
+  }
+
+  /**
+   * Console variables the server announced (only replicated and notify ones,
+   * such as `mp_maxrounds`), by name. Live; see also `conVarChanged`.
+   */
+  get conVars(): ReadonlyMap<string, string> {
+    return this._conVars;
+  }
+
+  /**
+   * Ticks per second, normally 64 or 128. From the server info; before it
+   * arrives, from the header. `undefined` while neither is known (the header
+   * has zeros when the recording was cut short).
+   */
+  get tickRate(): number | undefined {
+    const fromServer = this.serverInfoState?.tickRate ?? 0;
+    if (fromServer > 0) return fromServer;
+    if (this._header === undefined) return undefined;
+    const { playbackTicks, playbackTime } = this._header;
+    const fromHeader = Math.round(playbackTicks / playbackTime);
+    return Number.isFinite(fromHeader) && fromHeader > 0 ? fromHeader : undefined;
+  }
+
+  private playerOf(entity: Entity): Player {
+    let player = this.playerOverlays.get(entity);
+    if (player === undefined) {
+      player = new Player(entity.id, entity, this.userInfoIndex, this.weaponByHandle);
+      this.playerOverlays.set(entity, player);
+    }
+    return player;
+  }
+
+  private weaponOf(entity: Entity): Weapon {
+    let weapon = this.weaponOverlays.get(entity);
+    if (weapon === undefined) {
+      weapon = new Weapon(entity);
+      this.weaponOverlays.set(entity, weapon);
+    }
+    return weapon;
+  }
+
+  private readonly weaponByHandle = (handle: number): Weapon | undefined => {
+    const entity = resolveHandle(this._entities, handle);
+    return entity !== undefined && isWeapon(entity) ? this.weaponOf(entity) : undefined;
+  };
 
   /**
    * Live `Team` overlays for every CCSTeam entity currently in the entity
@@ -754,7 +842,11 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       onVoiceData: (msg: CSVCMsg_VoiceData) => {
         this.handleVoiceData(msg);
       },
+      onNetTick: (msg: CNETMsg_Tick) => {
+        this.emit("serverTick", { tick: this._currentTick, serverTick: msg.tick ?? 0 });
+      },
       onUnknownMessage: (commandId: number, payload: Uint8Array) => {
+        this.handleOptionalMessage(commandId, payload);
         // Forward-compat / unimplemented protobuf message variant. The
         // dispatcher already skipped the payload bytes; we surface the raw
         // (commandId, payload, tick) tuple as a typed event for power users
@@ -782,7 +874,56 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       },
     });
 
-    return { reader, dispatcher, frames: iterateFrames(reader), done: false };
+    return { reader, dispatcher, frames: iterateFrames(reader), started: false, done: false };
+  }
+
+  /**
+   * Messages that are decoded only when someone listens, so the default
+   * parse does not pay for them. They still reach `unknownMessage`.
+   */
+  private handleOptionalMessage(commandId: number, payload: Uint8Array): void {
+    try {
+      switch (commandId) {
+        case NETMessages.net_SetConVar:
+          // Rare (once per demo), and `conVars` must be right without a listener.
+          for (const { name, value } of CNETMsg_SetConVar.decode(payload).convars?.cvars ?? []) {
+            if (name !== undefined) this.setConVar(name, value ?? "");
+          }
+          return;
+        case SVCMessages.svc_TempEntities:
+          if (this.listenerCount("tempEntity") === 0 || this._serverClasses === undefined) return;
+          decodeTempEntities(CSVCMsg_TempEntities.decode(payload), this._serverClasses, (entity) =>
+            this.emit("tempEntity", { tick: this._currentTick, entity }),
+          );
+          return;
+        case SVCMessages.svc_Sounds:
+          if (this.listenerCount("sound") === 0) return;
+          for (const sound of decodeSounds(payload)) {
+            const file =
+              sound.scriptHash === 0 ? this.soundPrecache.get(sound.soundIndex) : undefined;
+            this.emit("sound", { tick: this._currentTick, file, ...sound });
+          }
+      }
+    } catch (err) {
+      this.emitParserError(
+        "corrupt-protobuf",
+        err,
+        `Decode failed for command id ${commandId}`,
+        this._lastFrameOffset,
+      );
+    }
+  }
+
+  private setConVar(name: string, value: string): void {
+    const oldValue = this._conVars.get(name);
+    this._conVars.set(name, value);
+    this.emit("conVarChanged", { tick: this._currentTick, name, value, oldValue });
+  }
+
+  /** Close the current tick: everything that belongs to it has been applied. */
+  private endTick(): void {
+    this.purchases.flush((event) => this.emit("itemPurchased", event));
+    this.emit("tickEnd", this._currentTick);
   }
 
   /**
@@ -804,6 +945,8 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
         next = frames.next();
       } catch (err) {
         const classified = classifyFrameError(err);
+        // The frames before the failing one are complete, and so is their tick.
+        if (session.started) this.endTick();
         this.emitParserError(classified.kind, err, classified.message, this._lastFrameOffset);
         // A frame-header desync cannot be re-synced (we'd be guessing where
         // the next valid header begins). Both `truncated` and `invalid-frame`
@@ -812,13 +955,18 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
         return;
       }
       if (next.done === true) {
+        if (session.started) this.endTick();
         session.done = true;
         return;
       }
       const frame = next.value;
       // Update current tick before dispatching so event listeners always read
       // the correct frame tick when they access `parser.currentTick`.
-      this._currentTick = frame.tick;
+      if (frame.tick !== this._currentTick) {
+        if (session.started) this.endTick();
+        this._currentTick = frame.tick;
+      }
+      session.started = true;
       try {
         if (frame.packetData) {
           dispatcher.dispatch(frame.packetData);
@@ -1103,9 +1251,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * read would suppress every subsequent `resolvePlayer` lookup. Cheap: the
    * subsequent rebuild is one filtered scan over the entity list.
    */
-  private invalidateOverlayCache(entity: {
-    serverClass: { className: string; flattenedProps: readonly { prop: { varName: string } }[] };
-  }): void {
+  private invalidateOverlayCache(entity: Entity): void {
     const className = entity.serverClass.className;
     if (className === "CCSPlayer") {
       this._playersCache = null;
@@ -1113,10 +1259,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       this._teamsCache = null;
     } else if (className === "CCSTeam") {
       this._teamsCache = null;
-    } else if (entity.serverClass.flattenedProps.some((p) => p.prop.varName === "m_iClip1")) {
-      // Same duck-type predicate as `get weapons()` — every weapon
-      // ServerClass (CWeapon*, CC4, CKnife, plus future variants) carries
-      // `m_iClip1`. Authoritative match without enumerating class names.
+    } else if (hasTable(entity.serverClass, WEAPON_TABLE)) {
       this._weaponsCache = null;
     }
   }
@@ -1153,14 +1296,22 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     if (this._serverClasses === undefined || this._stringTables === undefined) {
       return;
     }
+    // Checked once per message: the hooks below run for every entity update.
+    const tracksPurchases = this.listenerCount("itemPurchased") > 0;
     try {
       decodePacketEntities(msg, this._entities, this._serverClasses, this._stringTables, {
         onCreate: (entity) => {
           this.invalidateOverlayCache(entity);
+          if (tracksPurchases && entity.serverClass.className === "CCSPlayer") {
+            this.purchases.onCreate(entity, this._currentTick);
+          }
           this.emit("entityCreated", entity);
           this.feedRoundTracker(entity);
         },
-        onUpdate: (entity) => {
+        onUpdate: (entity, changed) => {
+          if (tracksPurchases && entity.serverClass.className === "CCSPlayer") {
+            this.purchases.onUpdate(entity, this._currentTick, changed);
+          }
           this.emit("entityUpdated", entity);
           this.feedRoundTracker(entity);
         },
@@ -1222,6 +1373,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       return;
     }
     this.emit("gameEvent", decoded);
+    this.applyGameEvent(decoded);
     // Tier-1 dispatch (ADR-006). Tier-1 fires AFTER Tier-2 so a consumer
     // subscribed to both observes the raw payload first — no surprise
     // reordering. Empty-table fast path: when no enrichers are registered
@@ -1248,14 +1400,28 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     }
   }
 
+  /** Game events that feed parser state or a derived event. */
+  private applyGameEvent({ name, data }: DecodedGameEvent): void {
+    if (name === "server_cvar") {
+      if (typeof data.cvarname === "string") {
+        this.setConVar(data.cvarname, String(data.cvarvalue ?? ""));
+      }
+      return;
+    }
+    if (name !== "item_purchase" || this.listenerCount("itemPurchased") === 0) return;
+    // Only demos without the purchase counters need the event.
+    if (typeof data.userid !== "number" || typeof data.weapon !== "string") return;
+    const player = this.playerByUserId(data.userid);
+    if (player === undefined || this.purchases.supports(player.entity.serverClass)) return;
+    this.emit("itemPurchased", purchaseFromEvent(data.weapon, player, this._currentTick));
+  }
+
   /**
    * Decode a `CSVCMsg_UserMessage` (TASK-047) and route chat-related
    * variants (`CS_UM_SayText`, `CS_UM_SayText2`, `CS_UM_TextMsg`) through
    * `decodeChatMessage`. On a successful decode the typed `chatMessage`
-   * event fires with the resulting `ChatMessage`. Non-chat user messages
-   * (game UI, hints, paint-map data, …) return `undefined` from the
-   * decoder and are dropped silently — we do not surface them as a
-   * generic `userMessage` event in v0.1.
+   * event fires with the resulting `ChatMessage`. Every user message, chat
+   * or not, also fires the raw `userMessage` event first.
    *
    * Sender resolution: SayText2 carries `ent_idx` (the speaker's entity
    * id, which on CSGO is `slot+1` per the same `+1` convention
@@ -1271,6 +1437,15 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * next message in the packet.
    */
   private handleUserMessage(msg: CSVCMsg_UserMessage): void {
+    if (this.listenerCount("userMessage") > 0) {
+      const id = msg.msgType ?? 0;
+      this.emit("userMessage", {
+        tick: this._currentTick,
+        id,
+        name: userMessageName(id),
+        data: msg.msgData ?? new Uint8Array(),
+      });
+    }
     const ctx = this.buildChatMessageContext();
     const decoded = decodeChatMessage(msg, ctx);
     if (decoded === undefined) return;

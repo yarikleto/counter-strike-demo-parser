@@ -10,7 +10,7 @@
  *   - startMoney is snapshotted from live players on round_start.
  *   - endMoney is updated from live players on round_end.
  *   - Purchases accumulate onto the correct player/round entry.
- *   - Players joining mid-round (item_purchase with no prior snapshot) get a
+ *   - Players joining mid-round (itemPurchased with no prior snapshot) get a
  *     best-effort entry created on the first purchase.
  *   - Pre-warmup events (currentIdx === -1) are silently dropped.
  *   - getEconomy returns undefined for an out-of-range round or missing slot.
@@ -21,7 +21,7 @@ import { describe, it, expect } from "vitest";
 import { EventEmitter } from "node:events";
 import { EconomyTracker } from "../../../src/convenience/EconomyTracker.js";
 import type { Player } from "../../../src/state/Player.js";
-import type { ItemPurchaseEvent } from "../../../src/events/enrichers/itemPurchase.js";
+import type { ItemPurchasedEvent } from "../../../src/state/PurchaseTracker.js";
 import type { DemoParser } from "../../../src/DemoParser.js";
 
 // ---------------------------------------------------------------------------
@@ -32,7 +32,7 @@ interface FakeParser {
   asParser: DemoParser;
   setPlayers(players: Player[]): void;
   emitRoundStart(): void;
-  emitPurchase(e: ItemPurchaseEvent): void;
+  emitPurchase(e: ItemPurchasedEvent): void;
   emitRoundEnd(): void;
   emitBeginNewMatch(): void;
 }
@@ -57,7 +57,7 @@ function makeFakeParser(initialPlayers: Player[] = []): FakeParser {
       livePlayers = players;
     },
     emitRoundStart: () => emitter.emit("round_start", {}),
-    emitPurchase: (e) => emitter.emit("item_purchase", e),
+    emitPurchase: (e) => emitter.emit("itemPurchased", e),
     emitRoundEnd: () => emitter.emit("round_end", {}),
     emitBeginNewMatch: () => emitter.emit("begin_new_match", {}),
   };
@@ -71,12 +71,12 @@ function makePlayer(slot: number, money: number): Player {
   return { slot, money } as unknown as Player;
 }
 
-function makePurchase(player: Player, item: string): ItemPurchaseEvent {
+function makePurchase(player: Player, item: string): ItemPurchasedEvent {
   return Object.freeze({
-    eventName: "item_purchase",
-    eventId: 99,
+    tick: 0,
     player,
     item,
+    itemDefIndex: 0,
   });
 }
 
@@ -165,25 +165,25 @@ describe("EconomyTracker", () => {
 
     fake.emitRoundStart();
 
-    const buy1 = makePurchase(p1, "weapon_ak47");
-    const buy2 = makePurchase(p1, "item_kevlar");
+    const buy1 = makePurchase(p1, "ak47");
+    const buy2 = makePurchase(p1, "vest");
     fake.emitPurchase(buy1);
     fake.emitPurchase(buy2);
 
     const econ = tracker.getEconomy(0, 1)!;
     expect(econ.purchases).toHaveLength(2);
-    expect(econ.purchases[0]?.item).toBe("weapon_ak47");
-    expect(econ.purchases[1]?.item).toBe("item_kevlar");
+    expect(econ.purchases[0]?.item).toBe("ak47");
+    expect(econ.purchases[1]?.item).toBe("vest");
   });
 
-  it("drops item_purchase events received before any round_start (warmup)", () => {
+  it("drops itemPurchased events received before any round_start (warmup)", () => {
     const tracker = new EconomyTracker();
     const p1 = makePlayer(1, 800);
     const fake = makeFakeParser([p1]);
     tracker.attach(fake.asParser);
 
     // No round_start fired yet
-    fake.emitPurchase(makePurchase(p1, "weapon_glock"));
+    fake.emitPurchase(makePurchase(p1, "glock"));
 
     // getEconomy for round 0 should still be undefined
     expect(tracker.getEconomy(0, 1)).toBeUndefined();
@@ -199,7 +199,7 @@ describe("EconomyTracker", () => {
 
     // Player joins mid-round and buys something
     const latecomer = makePlayer(5, 3000);
-    fake.emitPurchase(makePurchase(latecomer, "weapon_m4a1"));
+    fake.emitPurchase(makePurchase(latecomer, "m4a1"));
 
     const econ = tracker.getEconomy(0, 5)!;
     expect(econ).toBeDefined();
@@ -215,14 +215,14 @@ describe("EconomyTracker", () => {
 
     // Round 0
     fake.emitRoundStart();
-    fake.emitPurchase(makePurchase(p1, "weapon_glock"));
+    fake.emitPurchase(makePurchase(p1, "glock"));
     fake.setPlayers([makePlayer(1, 300)]);
     fake.emitRoundEnd();
 
     // Round 1
     fake.setPlayers([makePlayer(1, 2700)]);
     fake.emitRoundStart();
-    fake.emitPurchase(makePurchase(p1, "weapon_ak47"));
+    fake.emitPurchase(makePurchase(p1, "ak47"));
     fake.setPlayers([makePlayer(1, 0)]);
     fake.emitRoundEnd();
 
@@ -232,12 +232,12 @@ describe("EconomyTracker", () => {
     expect(r0.startMoney).toBe(800);
     expect(r0.endMoney).toBe(300);
     expect(r0.purchases).toHaveLength(1);
-    expect(r0.purchases[0]?.item).toBe("weapon_glock");
+    expect(r0.purchases[0]?.item).toBe("glock");
 
     expect(r1.startMoney).toBe(2700);
     expect(r1.endMoney).toBe(0);
     expect(r1.purchases).toHaveLength(1);
-    expect(r1.purchases[0]?.item).toBe("weapon_ak47");
+    expect(r1.purchases[0]?.item).toBe("ak47");
   });
 
   it("always returns equipmentValue as 0 (v1.0 stub)", () => {
@@ -261,16 +261,16 @@ describe("EconomyTracker", () => {
 
     fake.setPlayers([p1]);
     fake.emitBeginNewMatch();
-    fake.emitPurchase(makePurchase(p1, "weapon_glock"));
+    fake.emitPurchase(makePurchase(p1, "glock"));
     fake.emitRoundEnd();
     fake.setPlayers([makePlayer(1, 3400)]);
     fake.emitRoundStart();
-    fake.emitPurchase(makePurchase(p1, "weapon_ak47"));
+    fake.emitPurchase(makePurchase(p1, "ak47"));
     fake.emitRoundEnd();
 
     expect(tracker.getEconomy(0, 1)!.startMoney).toBe(800);
-    expect(tracker.getEconomy(0, 1)!.purchases.map((e) => e.item)).toEqual(["weapon_glock"]);
+    expect(tracker.getEconomy(0, 1)!.purchases.map((e) => e.item)).toEqual(["glock"]);
     expect(tracker.getEconomy(1, 1)!.startMoney).toBe(3400);
-    expect(tracker.getEconomy(1, 1)!.purchases.map((e) => e.item)).toEqual(["weapon_ak47"]);
+    expect(tracker.getEconomy(1, 1)!.purchases.map((e) => e.item)).toEqual(["ak47"]);
   });
 });

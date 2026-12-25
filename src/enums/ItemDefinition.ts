@@ -77,6 +77,17 @@ const KNIFE_RANGE_START = 500;
 const KNIFE_RANGE_END = 525;
 
 /**
+ * Item definition index for a weapon name, the reverse of
+ * {@link weaponNameForItemDefIndex}. `"knife"` gives the default knife.
+ */
+export function itemDefIndexForWeaponName(name: string): number | undefined {
+  for (const [index, known] of Object.entries(NAMES)) {
+    if (known === name) return Number(index);
+  }
+  return undefined;
+}
+
+/**
  * Weapon name for an item definition index, or `undefined` for unknown
  * indices and 0 (no weapon).
  */

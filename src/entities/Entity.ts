@@ -20,6 +20,7 @@
  *     `varName`; collisions across tables (rare but legal) resolve to the
  *     first match by flat-prop index.
  */
+import { hasTable, propIndex } from "./propIndex.js";
 import type { ServerClass } from "../datatables/ServerClass.js";
 import type { PropertyValue } from "../properties/Property.js";
 import type { EntityStore } from "./EntityStore.js";
@@ -101,6 +102,26 @@ export class Entity {
     const idx = lookupIndex(this.serverClass, name);
     if (idx === undefined) return undefined;
     return this.store.read(this.storageSlot, idx);
+  }
+
+  /**
+   * Read by SendTable and prop name, e.g. `get("DT_CSPlayer", "m_bIsScoped")`.
+   * Unlike {@link propByName} this is exact when several tables of the class
+   * share a prop name. `tableIndex` picks a copy when the class embeds the
+   * table more than once: `get("DT_Animationlayer", "m_flWeight", 3)` is the
+   * weight of animation layer 3. Array elements are props named `"000"`,
+   * `"001"`, ... of a table named after the array. Returns `undefined` for
+   * props the class lacks or the demo never sent.
+   */
+  get(table: string, name: string, tableIndex = 0): PropertyValue | undefined {
+    this.assertFresh();
+    const idx = propIndex(this.serverClass, table, name, tableIndex);
+    return idx < 0 ? undefined : this.store.read(this.storageSlot, idx);
+  }
+
+  /** Whether the entity's class includes the given SendTable (inherited ones too). */
+  hasTable(table: string): boolean {
+    return hasTable(this.serverClass, table);
   }
 
   /** Iterate (index, value) for written props only. */

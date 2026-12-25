@@ -54,7 +54,7 @@ export function flattenSendTable(
 ): FlattenedSendProp[] {
   const out: FlattenedSendProp[] = [];
   const visited = new Set<string>();
-  walk(rootTable, registry, exclusions, out, visited);
+  walk(rootTable, registry, exclusions, out, visited, new Map());
   return out;
 }
 
@@ -64,6 +64,7 @@ function walk(
   exclusions: Set<string>,
   out: FlattenedSendProp[],
   visited: Set<string>,
+  occurrences: Map<string, number>,
 ): void {
   // Top-level entry: drive the demoinfocs-golang `gatherProps` algorithm
   // (pkg/demoinfocs/sendtables/st_parser.go). The key insight is that the
@@ -84,7 +85,7 @@ function walk(
   // descendants in the final output. This matches Source's wire ordering
   // (verified against golden flat-prop dump at
   // `.claude/research/golden-flat-props.md`).
-  gatherProps(table, registry, exclusions, out, visited);
+  gatherProps(table, registry, exclusions, out, visited, occurrences);
 }
 
 /**
@@ -99,9 +100,10 @@ function gatherProps(
   exclusions: Set<string>,
   out: FlattenedSendProp[],
   visited: Set<string>,
+  occurrences: Map<string, number>,
 ): void {
   const tmp: FlattenedSendProp[] = [];
-  iterateProps(table, registry, exclusions, out, tmp, visited);
+  iterateProps(table, registry, exclusions, out, tmp, visited, occurrences);
   for (const fp of tmp) out.push(fp);
 }
 
@@ -118,9 +120,16 @@ function iterateProps(
   out: FlattenedSendProp[],
   tmp: FlattenedSendProp[],
   visited: Set<string>,
+  occurrences: Map<string, number>,
 ): void {
   if (visited.has(table.netTableName)) return;
   visited.add(table.netTableName);
+
+  // Number repeated copies of a table so their props stay distinguishable.
+  const occurrence = occurrences.get(table.netTableName) ?? 0;
+  occurrences.set(table.netTableName, occurrence + 1);
+  // Always both fields: objects of one shape keep the decoder's hot loop fast.
+  const source = { sourceTableName: table.netTableName, sourceTableIndex: occurrence };
 
   // INSIDEARRAY props describe the element shape of the IMMEDIATELY-
   // following ARRAY prop. We track the most recent one and attach it to
@@ -130,7 +139,7 @@ function iterateProps(
   for (const prop of table.props) {
     if ((prop.flags & SPropFlags.EXCLUDE) !== 0) continue;
     if ((prop.flags & SPropFlags.INSIDEARRAY) !== 0) {
-      pendingArrayElement = { prop, sourceTableName: table.netTableName };
+      pendingArrayElement = { prop, ...source };
       continue;
     }
     if (exclusions.has(exclusionKey(table.netTableName, prop.varName))) continue;
@@ -143,10 +152,10 @@ function iterateProps(
       // intact while permitting diamond paths (A -> B and A -> C -> B).
       if ((prop.flags & SPropFlags.COLLAPSIBLE) !== 0) {
         // Inline into parent's tmp.
-        iterateProps(sub, registry, exclusions, out, tmp, new Set(visited));
+        iterateProps(sub, registry, exclusions, out, tmp, new Set(visited), occurrences);
       } else {
         // Eagerly flush this sub-tree to the global `out`.
-        gatherProps(sub, registry, exclusions, out, new Set(visited));
+        gatherProps(sub, registry, exclusions, out, new Set(visited), occurrences);
       }
       continue;
     }
@@ -154,14 +163,14 @@ function iterateProps(
     if (prop.type === SendPropType.ARRAY) {
       tmp.push({
         prop,
-        sourceTableName: table.netTableName,
+        ...source,
         arrayElement: pendingArrayElement,
       });
       pendingArrayElement = undefined;
       continue;
     }
 
-    tmp.push({ prop, sourceTableName: table.netTableName });
+    tmp.push({ prop, ...source });
   }
 }
 

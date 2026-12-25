@@ -30,7 +30,9 @@
  * View angles use Source's `[0] = pitch (X), [1] = yaw (Y)` convention.
  */
 import type { Entity } from "../entities/Entity.js";
-import type { UserInfoIndex } from "./userInfoIndex.js";
+import type { UserInfo, UserInfoIndex } from "./userInfoIndex.js";
+import type { Weapon } from "./Weapon.js";
+import { propIndex } from "../entities/propIndex.js";
 import { SteamId } from "../utils/SteamId.js";
 
 /** A 3D position. Frozen on read so consumers can't mutate the overlay. */
@@ -144,10 +146,19 @@ function readNumOr0(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
+/** Elements of `m_hMyWeapons`. */
+const MAX_WEAPONS = 64;
+const WEAPON_SLOT_NAMES = Array.from({ length: MAX_WEAPONS }, (_, i) => String(i).padStart(3, "0"));
+
+/** `FL_ONGROUND` of `m_fFlags`. */
+const ON_GROUND = 1;
+
 export class Player {
   readonly slot: number;
-  private readonly entity: Entity;
+  /** The underlying entity, for props without a getter: `player.entity.get(table, name)`. */
+  readonly entity: Entity;
   private readonly userInfoIndex: UserInfoIndex | undefined;
+  private readonly weaponByHandle: ((handle: number) => Weapon | undefined) | undefined;
 
   // Cached flat-prop indices, resolved once in the constructor.
   private readonly teamIdx: number;
@@ -176,10 +187,16 @@ export class Player {
    * `undefined` — useful for unit tests that don't need the userinfo
    * resolution path.
    */
-  constructor(slot: number, entity: Entity, userInfoIndex?: UserInfoIndex) {
+  constructor(
+    slot: number,
+    entity: Entity,
+    userInfoIndex?: UserInfoIndex,
+    weaponByHandle?: (handle: number) => Weapon | undefined,
+  ) {
     this.slot = slot;
     this.entity = entity;
     this.userInfoIndex = userInfoIndex;
+    this.weaponByHandle = weaponByHandle;
 
     this.teamIdx = findIdx(entity, "m_iTeamNum");
     this.healthIdx = findIdx(entity, "m_iHealth");
@@ -282,6 +299,123 @@ export class Player {
    */
   get activeWeaponHandle(): number {
     return this.readNum(this.activeWeaponIdx);
+  }
+
+  /** The weapon in the player's hands, or `undefined` when there is none. */
+  get activeWeapon(): Weapon | undefined {
+    return this.weaponByHandle?.(this.activeWeaponHandle);
+  }
+
+  /** Every weapon, grenade and knife the player carries. */
+  get weapons(): Weapon[] {
+    const out: Weapon[] = [];
+    if (this.weaponByHandle === undefined) return out;
+    for (let i = 0; i < MAX_WEAPONS; i++) {
+      const handle = this.read("m_hMyWeapons", WEAPON_SLOT_NAMES[i]!);
+      if (typeof handle !== "number") continue;
+      const weapon = this.weaponByHandle(handle);
+      if (weapon !== undefined) out.push(weapon);
+    }
+    return out;
+  }
+
+  /**
+   * Velocity in units per second. The server networks it for every player in
+   * GOTV demos; in POV demos only for the recording player (`undefined` for
+   * the others).
+   */
+  get velocity(): Vector3 | undefined {
+    const x = this.readNumber("DT_LocalPlayerExclusive", "m_vecVelocity[0]");
+    const y = this.readNumber("DT_LocalPlayerExclusive", "m_vecVelocity[1]");
+    const z = this.readNumber("DT_LocalPlayerExclusive", "m_vecVelocity[2]");
+    if (x === undefined && y === undefined && z === undefined) return undefined;
+    return Object.freeze({ x: x ?? 0, y: y ?? 0, z: z ?? 0 });
+  }
+
+  /** Map callout the player is at, e.g. `"BombsiteA"`; `""` when unnamed. */
+  get placeName(): string | undefined {
+    const value = this.read("DT_BasePlayer", "m_szLastPlaceName");
+    return typeof value === "string" ? value : undefined;
+  }
+
+  /** Source's `m_fFlags` bits; bit 0 is "on the ground". */
+  get flags(): number | undefined {
+    return this.readNumber("DT_BasePlayer", "m_fFlags");
+  }
+
+  /** Whether the player stands on something rather than being in the air. */
+  get isOnGround(): boolean {
+    return ((this.flags ?? 0) & ON_GROUND) !== 0;
+  }
+
+  /** Eye height above {@link position}: 64 standing, 46 crouched, between while ducking. */
+  get viewOffsetZ(): number | undefined {
+    return this.readNumber("DT_LocalPlayerExclusive", "m_vecViewOffset[2]");
+  }
+
+  /** Whether the player is moving into or out of a crouch. */
+  get isDucking(): boolean {
+    return this.readFlag("DT_Local", "m_bDucking");
+  }
+
+  /** How far the player is crouched, 0 (standing) to 1 (fully crouched). */
+  get duckAmount(): number | undefined {
+    return this.readNumber("DT_BasePlayer", "m_flDuckAmount");
+  }
+
+  /** Whether the player looks through a scope. */
+  get isScoped(): boolean {
+    return this.readFlag("DT_CSPlayer", "m_bIsScoped");
+  }
+
+  /** Whether an enemy currently sees the player (they show on the radar). */
+  get isSpotted(): boolean {
+    return this.readFlag("DT_BaseEntity", "m_bSpotted");
+  }
+
+  /** Whether the player is defusing the bomb. */
+  get isDefusing(): boolean {
+    return this.readFlag("DT_CSPlayer", "m_bIsDefusing");
+  }
+
+  /** Length in seconds of the last flashbang blindness; 0 once it is over. */
+  get flashDuration(): number {
+    return this.readNumber("DT_CSPlayer", "m_flFlashDuration") ?? 0;
+  }
+
+  /** Total price of what the player carries now. */
+  get equipmentValue(): number {
+    return this.readNumber("DT_CSPlayer", "m_unCurrentEquipmentValue") ?? 0;
+  }
+
+  /** The `userid` game events use for this player, or `undefined` once they left. */
+  get userId(): number | undefined {
+    return this.userInfoIndex?.userIdForEntitySlot(this.slot - 1);
+  }
+
+  /** The player's `userinfo` entry, or `undefined` before it arrives and once they left. */
+  get userInfo(): UserInfo | undefined {
+    const { userId } = this;
+    return userId === undefined ? undefined : this.userInfoIndex?.infoForUserId(userId);
+  }
+
+  /** Whether the player is a bot. */
+  get isBot(): boolean {
+    return this.userInfo?.isFakePlayer === true;
+  }
+
+  private read(table: string, name: string): unknown {
+    const idx = propIndex(this.entity.serverClass, table, name);
+    return idx < 0 ? undefined : this.entity.store.read(this.entity.storageSlot, idx);
+  }
+
+  private readNumber(table: string, name: string): number | undefined {
+    const value = this.read(table, name);
+    return typeof value === "number" ? value : undefined;
+  }
+
+  private readFlag(table: string, name: string): boolean {
+    return (this.readNumber(table, name) ?? 0) !== 0;
   }
 
   /**

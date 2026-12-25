@@ -22,7 +22,7 @@ import type { RoundStartEvent } from "../../../src/events/enrichers/roundStart.j
 import type { RoundEndEvent } from "../../../src/events/enrichers/roundEnd.js";
 import type { RoundMvpEvent } from "../../../src/events/enrichers/roundMvp.js";
 import type { PlayerHurtEvent } from "../../../src/events/enrichers/playerHurt.js";
-import type { ItemPurchaseEvent } from "../../../src/events/enrichers/itemPurchase.js";
+import type { ItemPurchasedEvent } from "../../../src/state/PurchaseTracker.js";
 import type { Player } from "../../../src/state/Player.js";
 import type { PlayerRef } from "../../../src/convenience/PlayerRoster.js";
 import type { BombRecord, KillRecord } from "../../../src/convenience/records.js";
@@ -125,8 +125,8 @@ function makeRoundMvp(player: Player): RoundMvpEvent {
   return Object.freeze({ eventName: "round_mvp", eventId: 8, player, reason: 1 });
 }
 
-function makeItemPurchase(player: Player): ItemPurchaseEvent {
-  return Object.freeze({ eventName: "item_purchase", eventId: 9, player, item: "weapon_ak47" });
+function makeItemPurchase(player: Player): ItemPurchasedEvent {
+  return Object.freeze({ tick: 0, player, item: "ak47", itemDefIndex: 7 });
 }
 
 // ---------------------------------------------------------------------------
@@ -426,7 +426,7 @@ describe("ConvenienceRoundTracker", () => {
     expect(rounds[1]!.kills).toHaveLength(0);
   });
 
-  it("item_purchase records the item on the buyer's round economy", () => {
+  it("itemPurchased records the item on the buyer's round economy", () => {
     const tracker = new ConvenienceRoundTracker();
     const buyer = makePlayer(1);
 
@@ -435,7 +435,7 @@ describe("ConvenienceRoundTracker", () => {
     tracker.onRoundEnd(makeRoundEnd());
 
     const stats = tracker.snapshot()[0]!.players.find((st) => st.player.slot === 1)!;
-    expect(stats.economy?.purchases).toEqual(["weapon_ak47"]);
+    expect(stats.economy?.purchases).toEqual(["ak47"]);
   });
 
   it("bomb steps other than planted/defused/exploded stay out of the buckets", () => {
