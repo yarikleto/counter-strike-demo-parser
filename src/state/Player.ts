@@ -21,17 +21,20 @@
  *   - DT_CSNonLocalPlayerExclusive `m_vecOrigin`    (VectorXY) — XY others
  *   - DT_CSNonLocalPlayerExclusive `m_vecOrigin[2]` (Float)    — Z  others
  *
- * Each tick the server only fills one of the two pairs depending on whether
- * the entity is the local player. The `position` getter reads the
- * non-local pair first and falls back to the local pair, so it works
- * uniformly across POV demos and GOTV recordings without the caller knowing
- * which side of the local/non-local split the entity sits on.
+ * In a demo recorded by a player, the pair for the local player is only sent
+ * about the recorder, and the other pair only about everyone else. GOTV demos
+ * have the first pair for everyone; they lack updates of the other one for
+ * the GOTV client itself. `position` reads the pair that is kept up to date.
  *
  * View angles use Source's `[0] = pitch (X), [1] = yaw (Y)` convention.
  */
 import type { Entity } from "../entities/Entity.js";
 import type { UserInfo, UserInfoIndex } from "./userInfoIndex.js";
 import type { Weapon } from "./Weapon.js";
+import type { PlayerResource } from "./PlayerResource.js";
+import { LifeState } from "./LifeState.js";
+import { decodeCrosshairCode } from "../utils/Crosshair.js";
+import type { CrosshairInfo } from "../utils/Crosshair.js";
 import { propIndex } from "../entities/propIndex.js";
 import { SteamId } from "../utils/SteamId.js";
 
@@ -85,6 +88,27 @@ export interface PlayerSnapshot {
    * SteamId with `accountId === 0`.
    */
   readonly steamId: SteamId | undefined;
+}
+
+export interface PlayerContext {
+  readonly players: readonly Player[];
+  readonly playerResource: PlayerResource | undefined;
+  readonly conVars: ReadonlyMap<string, string>;
+  readonly recordingPlayerSlot: number | undefined;
+}
+
+export interface PlayerRoundStats {
+  readonly kills: number;
+  readonly deaths: number;
+  readonly assists: number;
+  readonly headShotKills: number;
+  readonly damage: number;
+  readonly equipmentValue: number;
+  readonly moneySaved: number;
+  readonly killReward: number;
+  /** Seconds the player was alive. */
+  readonly liveTime: number;
+  readonly objective: number;
 }
 
 /**
@@ -166,6 +190,8 @@ export class Player {
   private readonly moneyIdx: number;
   private readonly originXyIdx: number;
   private readonly originZIdx: number;
+  private readonly localOriginXyIdx: number;
+  private readonly localOriginZIdx: number;
   private readonly pitchIdx: number;
   private readonly yawIdx: number;
   private readonly lifeStateIdx: number;
@@ -192,6 +218,7 @@ export class Player {
     entity: Entity,
     userInfoIndex?: UserInfoIndex,
     weaponByHandle?: (handle: number) => Weapon | undefined,
+    private readonly context?: PlayerContext,
   ) {
     this.slot = slot;
     this.entity = entity;
@@ -215,6 +242,9 @@ export class Player {
       "DT_CSNonLocalPlayerExclusive",
       "DT_CSLocalPlayerExclusive",
     );
+    const { serverClass } = entity;
+    this.localOriginXyIdx = propIndex(serverClass, "DT_CSLocalPlayerExclusive", "m_vecOrigin");
+    this.localOriginZIdx = propIndex(serverClass, "DT_CSLocalPlayerExclusive", "m_vecOrigin[2]");
     this.pitchIdx = findIdx(entity, "m_angEyeAngles[0]");
     this.yawIdx = findIdx(entity, "m_angEyeAngles[1]");
     this.lifeStateIdx = findIdx(entity, "m_lifeState");
@@ -261,19 +291,28 @@ export class Player {
   /**
    * World-space player origin. The XY pair is read as a `VectorXY`-shaped
    * value (one prop) and Z as a separate scalar — that's how Source's
-   * networking encodes player origin. The non-local table is preferred at
-   * construction time, with a fallback to the local table if the non-local
-   * copy is missing from the SendTable.
+   * networking encodes player origin.
    *
    * The returned object is frozen — consumers can hold the reference past
    * the call but mutations throw.
    */
   get position(): Vector3 {
-    const xy = this.entity.store.read(this.entity.storageSlot, this.originXyIdx);
-    const z = this.readNum(this.originZIdx);
+    const isLocal = this.usesLocalOrigin();
+    const xy = this.entity.store.read(
+      this.entity.storageSlot,
+      isLocal ? this.localOriginXyIdx : this.originXyIdx,
+    );
+    const z = this.readNum(isLocal ? this.localOriginZIdx : this.originZIdx);
     const x = xy !== undefined && typeof xy === "object" && "x" in xy ? (xy as { x: number }).x : 0;
     const y = xy !== undefined && typeof xy === "object" && "y" in xy ? (xy as { y: number }).y : 0;
     return Object.freeze({ x, y, z });
+  }
+
+  private usesLocalOrigin(): boolean {
+    if (this.context === undefined || this.localOriginXyIdx < 0) return false;
+    const recorder = this.context.recordingPlayerSlot;
+    if (recorder !== undefined) return recorder === this.slot;
+    return this.entity.store.isWritten(this.entity.storageSlot, this.localOriginXyIdx);
   }
 
   /** Eye orientation in degrees. Frozen so consumers can't mutate. */
@@ -289,7 +328,15 @@ export class Player {
    * `2=DEAD` for the other animation states; we treat both as "not alive."
    */
   get isAlive(): boolean {
-    return this.readNum(this.lifeStateIdx) === 0;
+    return this.lifeState === LifeState.Alive;
+  }
+
+  get lifeState(): LifeState {
+    return this.readNum(this.lifeStateIdx);
+  }
+
+  get isRecordingDemo(): boolean {
+    return this.context !== undefined && this.context.recordingPlayerSlot === this.slot;
   }
 
   /**
@@ -325,11 +372,19 @@ export class Player {
    * the others).
    */
   get velocity(): Vector3 | undefined {
+    const recorder = this.context?.recordingPlayerSlot;
+    // The others' values, if any, are left over from an entity baseline.
+    if (recorder !== undefined && recorder !== this.slot) return undefined;
     const x = this.readNumber("DT_LocalPlayerExclusive", "m_vecVelocity[0]");
     const y = this.readNumber("DT_LocalPlayerExclusive", "m_vecVelocity[1]");
     const z = this.readNumber("DT_LocalPlayerExclusive", "m_vecVelocity[2]");
     if (x === undefined && y === undefined && z === undefined) return undefined;
     return Object.freeze({ x: x ?? 0, y: y ?? 0, z: z ?? 0 });
+  }
+
+  get speed(): number | undefined {
+    const { velocity } = this;
+    return velocity && Math.hypot(velocity.x, velocity.y, velocity.z);
   }
 
   /** Map callout the player is at, e.g. `"BombsiteA"`; `""` when unnamed. */
@@ -358,6 +413,14 @@ export class Player {
     return this.readFlag("DT_Local", "m_bDucking");
   }
 
+  get isDucked(): boolean {
+    return this.readFlag("DT_Local", "m_bDucked");
+  }
+
+  get isWalking(): boolean {
+    return this.readFlag("DT_CSPlayer", "m_bIsWalking");
+  }
+
   /** How far the player is crouched, 0 (standing) to 1 (fully crouched). */
   get duckAmount(): number | undefined {
     return this.readNumber("DT_BasePlayer", "m_flDuckAmount");
@@ -371,6 +434,41 @@ export class Player {
   /** Whether an enemy currently sees the player (they show on the radar). */
   get isSpotted(): boolean {
     return this.readFlag("DT_BaseEntity", "m_bSpotted");
+  }
+
+  isSpottedBy(other: Player): boolean {
+    const bit = other.slot - 1;
+    const mask = this.readNumber("m_bSpottedByMask", bit < 32 ? "000" : "001") ?? 0;
+    return (mask & (1 << (bit & 31))) !== 0;
+  }
+
+  get spotters(): Player[] {
+    return this.others().filter((other) => this.isSpottedBy(other));
+  }
+
+  get spottedPlayers(): Player[] {
+    return this.others().filter((other) => other.isSpottedBy(this));
+  }
+
+  private others(): Player[] {
+    return (this.context?.players ?? []).filter((p) => p.slot !== this.slot && p.isAlive);
+  }
+
+  isFriendly(other: Player): boolean {
+    const freeForAll = Number(this.context?.conVars.get("mp_teammates_are_enemies") ?? 0) !== 0;
+    return this.slot === other.slot || (this.team === other.team && !freeForAll);
+  }
+
+  get isInBombZone(): boolean {
+    return this.readFlag("DT_CSPlayer", "m_bInBombZone");
+  }
+
+  get isInBuyZone(): boolean {
+    return this.readFlag("DT_CSPlayer", "m_bInBuyZone");
+  }
+
+  get isControllingBot(): boolean {
+    return this.readFlag("DT_CSPlayer", "m_bIsControllingBot");
   }
 
   /** Whether the player is defusing the bomb. */
@@ -388,6 +486,103 @@ export class Player {
     return this.readNumber("DT_CSPlayer", "m_unCurrentEquipmentValue") ?? 0;
   }
 
+  get roundStartEquipmentValue(): number {
+    return this.readNumber("DT_CSPlayer", "m_unRoundStartEquipmentValue") ?? 0;
+  }
+
+  get freezeTimeEndEquipmentValue(): number {
+    return this.readNumber("DT_CSPlayer", "m_unFreezetimeEndEquipmentValue") ?? 0;
+  }
+
+  /** Statistics of every round of the match; zeros for rounds not played yet. */
+  get matchStats(): PlayerRoundStats[] {
+    const column = (stat: string): number[] =>
+      this.entity.getArray(`m_iMatchStats_${stat}`).map(readNumOr0);
+    const kills = column("Kills");
+    const deaths = column("Deaths");
+    const assists = column("Assists");
+    const headShotKills = column("HeadShotKills");
+    const damage = column("Damage");
+    const equipmentValue = column("EquipmentValue");
+    const moneySaved = column("MoneySaved");
+    const killReward = column("KillReward");
+    const liveTime = column("LiveTime");
+    const objective = column("Objective");
+    return kills.map((value, round) => ({
+      kills: value,
+      deaths: deaths[round] ?? 0,
+      assists: assists[round] ?? 0,
+      headShotKills: headShotKills[round] ?? 0,
+      damage: damage[round] ?? 0,
+      equipmentValue: equipmentValue[round] ?? 0,
+      moneySaved: moneySaved[round] ?? 0,
+      killReward: killReward[round] ?? 0,
+      liveTime: liveTime[round] ?? 0,
+      objective: objective[round] ?? 0,
+    }));
+  }
+
+  get kills(): number {
+    return this.resourceNumber("m_iKills");
+  }
+
+  get deaths(): number {
+    return this.resourceNumber("m_iDeaths");
+  }
+
+  get assists(): number {
+    return this.resourceNumber("m_iAssists");
+  }
+
+  get score(): number {
+    return this.resourceNumber("m_iScore");
+  }
+
+  get mvps(): number {
+    return this.resourceNumber("m_iMVPs");
+  }
+
+  get ping(): number {
+    return this.resourceNumber("m_iPing");
+  }
+
+  get cashSpentThisRound(): number {
+    return this.resourceNumber("m_iCashSpentThisRound");
+  }
+
+  get totalCashSpent(): number {
+    return this.resourceNumber("m_iTotalCashSpent");
+  }
+
+  get clanTag(): string {
+    const tag = this.context?.playerResource?.get("m_szClan", this.slot);
+    return typeof tag === "string" ? tag : "";
+  }
+
+  get hasC4(): boolean {
+    return this.context?.playerResource?.bombCarrierSlot === this.slot;
+  }
+
+  get crosshairCode(): string | undefined {
+    const code = this.context?.playerResource?.get("m_szCrosshairCodes", this.slot);
+    return typeof code === "string" && code !== "" ? code : undefined;
+  }
+
+  get crosshairInfo(): CrosshairInfo | undefined {
+    const { crosshairCode } = this;
+    if (crosshairCode === undefined) return undefined;
+    try {
+      return decodeCrosshairCode(crosshairCode);
+    } catch {
+      // The client sends the code; nothing makes it send a valid one.
+      return undefined;
+    }
+  }
+
+  private resourceNumber(table: string): number {
+    return readNumOr0(this.context?.playerResource?.get(table, this.slot));
+  }
+
   /** The `userid` game events use for this player, or `undefined` once they left. */
   get userId(): number | undefined {
     return this.userInfoIndex?.userIdForEntitySlot(this.slot - 1);
@@ -402,6 +597,10 @@ export class Player {
   /** Whether the player is a bot. */
   get isBot(): boolean {
     return this.userInfo?.isFakePlayer === true;
+  }
+
+  get isHltv(): boolean {
+    return this.userInfo?.isHltv === true;
   }
 
   private read(table: string, name: string): unknown {

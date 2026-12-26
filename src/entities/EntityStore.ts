@@ -209,8 +209,10 @@ export class EntityStore {
 
   private readTyped(slot: number, col: PropColumn): PropertyValue {
     switch (col.kind) {
-      case "int":
-        return this.ints[slot * this.layout.numIntProps + col.offset]!;
+      case "int": {
+        const value = this.ints[slot * this.layout.numIntProps + col.offset]!;
+        return col.unsigned ? value >>> 0 : value;
+      }
       case "float":
         return this.floats[slot * this.layout.numFloatProps + col.offset]!;
       case "vector": {
@@ -232,8 +234,10 @@ export class EntityStore {
         return this.strings[slot * this.layout.numStringProps + col.offset]!;
       case "array":
         return this.arrays[slot * this.layout.numArrayProps + col.offset]!;
-      case "bigint":
-        return this.bigInts[slot * this.layout.numBigIntProps + col.offset]!;
+      case "bigint": {
+        const value = this.bigInts[slot * this.layout.numBigIntProps + col.offset]!;
+        return col.unsigned ? BigInt.asUintN(64, value) : value;
+      }
     }
   }
 

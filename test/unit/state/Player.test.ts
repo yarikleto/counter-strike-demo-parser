@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Player } from "../../../src/state/Player.js";
+import type { PlayerContext } from "../../../src/state/Player.js";
 import type { Entity } from "../../../src/entities/Entity.js";
 import type { UserInfoIndex, UserInfo } from "../../../src/state/userInfoIndex.js";
 
@@ -362,6 +363,10 @@ describe("Player overlay — name / steamId (userinfo resolution)", () => {
     name: "Brian",
     xuid: "76561198000000001",
     isFakePlayer: false,
+    isHltv: false,
+    guid: "STEAM_1:1:19867136",
+    friendsId: 39734273,
+    friendsName: "",
     entitySlot: 0,
   });
 
@@ -407,5 +412,79 @@ describe("Player overlay — name / steamId (userinfo resolution)", () => {
     const snap = player.snapshot();
     expect(snap.name).toBe("Brian");
     expect(snap.steamId?.toSteam64().toString()).toBe(HUMAN_INFO.xuid);
+  });
+});
+
+describe("Player overlay — what depends on the rest of the match", () => {
+  const PROPS: readonly FakeProp[] = [
+    ...REQUIRED_PROPS,
+    { varName: "m_vecVelocity[0]", sourceTableName: "DT_LocalPlayerExclusive" },
+    { varName: "000", sourceTableName: "m_bSpottedByMask" },
+    { varName: "001", sourceTableName: "m_bSpottedByMask" },
+  ];
+  const [TEAM, LOCAL_XY, LOCAL_Z, OTHERS_XY, OTHERS_Z, LIFE_STATE] = [0, 3, 4, 5, 6, 9] as const;
+  const [VELOCITY_X, SPOTTED_LOW, SPOTTED_HIGH] = [11, 12, 13] as const;
+
+  function makePlayer(
+    slot: number,
+    values: Record<number, unknown>,
+    context: Partial<PlayerContext> = {},
+  ): Player {
+    const written = new Map(Object.entries(values).map(([i, v]) => [Number(i), v]));
+    const entity = makeFakeEntity(PROPS, written);
+    Object.assign(entity.store, { isWritten: (_: number, i: number) => written.has(i) });
+    const full = { conVars: new Map(), players: [], recordingPlayerSlot: undefined, ...context };
+    return new Player(slot, entity, undefined, undefined, full as unknown as PlayerContext);
+  }
+
+  it.each([
+    [undefined, true],
+    ["0", true], // demofile takes the text "0" for true.
+    ["1", false],
+  ])("isFriendly with mp_teammates_are_enemies %s", (value, expected) => {
+    const conVars = new Map(value === undefined ? [] : [["mp_teammates_are_enemies", value]]);
+    const player = makePlayer(1, { [TEAM]: 2 }, { conVars });
+    expect(player.isFriendly(makePlayer(2, { [TEAM]: 2 }))).toBe(expected);
+    expect(player.isFriendly(makePlayer(2, { [TEAM]: 3 }))).toBe(false);
+    expect(player.isFriendly(player)).toBe(true);
+  });
+
+  it("position and velocity in a demo recorded by a player", () => {
+    const values = {
+      [LOCAL_XY]: { x: 1, y: 2 },
+      [LOCAL_Z]: 3,
+      [OTHERS_XY]: { x: 10, y: 20 },
+      [OTHERS_Z]: 30,
+      [VELOCITY_X]: 250,
+    };
+    const recorder = makePlayer(4, values, { recordingPlayerSlot: 4 });
+    expect(recorder.position).toEqual({ x: 1, y: 2, z: 3 });
+    expect(recorder.speed).toBe(250);
+    expect(recorder.isRecordingDemo).toBe(true);
+    const other = makePlayer(5, values, { recordingPlayerSlot: 4 });
+    expect(other.position).toEqual({ x: 10, y: 20, z: 30 });
+    expect(other.velocity).toBeUndefined();
+    expect(other.speed).toBeUndefined();
+    expect(other.isRecordingDemo).toBe(false);
+  });
+
+  it("who sees whom, for slots in both halves of the mask", () => {
+    const players: Player[] = [];
+    const seen = makePlayer(
+      1,
+      { [LIFE_STATE]: 0, [SPOTTED_LOW]: 0b110 | (1 << 31), [SPOTTED_HIGH]: 0b1 },
+      { players },
+    );
+    players.push(
+      seen,
+      makePlayer(2, { [LIFE_STATE]: 0 }, { players }),
+      makePlayer(3, { [LIFE_STATE]: 2 }, { players }), // Dead.
+      makePlayer(4, { [LIFE_STATE]: 0 }, { players }),
+      makePlayer(32, { [LIFE_STATE]: 0 }, { players }),
+      makePlayer(33, { [LIFE_STATE]: 0 }, { players }),
+    );
+    expect(seen.spotters.map((p) => p.slot)).toEqual([2, 32, 33]);
+    expect(players[1]!.spottedPlayers).toEqual([seen]);
+    expect(players[3]!.spottedPlayers).toEqual([]);
   });
 });

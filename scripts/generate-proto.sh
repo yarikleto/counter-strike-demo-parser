@@ -56,12 +56,21 @@ printf '  - %s\n' "${PROTO_FILES[@]}"
 #   oneof=unions           -> oneof becomes a discriminated union (type-safe)
 TS_PROTO_OPTS="esModuleInterop=true,forceLong=bigint,useOptionals=messages,outputServices=false,oneof=unions"
 
-protoc \
-  --plugin="protoc-gen-ts_proto=${PLUGIN}" \
-  --proto_path="${PROTO_DIR}" \
-  --ts_proto_out="${OUT_DIR}" \
-  --ts_proto_opt="${TS_PROTO_OPTS}" \
-  "${PROTO_FILES[@]}"
+generate() { # <extra ts-proto options> <proto files...>
+  local extra="$1"
+  shift
+  protoc \
+    --plugin="protoc-gen-ts_proto=${PLUGIN}" \
+    --proto_path="${PROTO_DIR}" \
+    --ts_proto_out="${OUT_DIR}" \
+    --ts_proto_opt="${TS_PROTO_OPTS}${extra}" \
+    "$@"
+}
+
+# The user messages (and the matchmaking types they embed) are many and are only
+# ever decoded, so leave out their JSON helpers to keep the bundle small.
+generate ",outputJsonMethods=false,outputPartialMethods=false" "${PROTO_FILES[@]}"
+generate "" netmessages.proto
 
 # protobufjs ships no package.json "exports" map, so Node's ESM resolver
 # needs the explicit file extension on subpath imports. ts-proto emits the

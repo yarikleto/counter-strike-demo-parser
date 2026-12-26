@@ -23,8 +23,7 @@ brief).
 
 ## Vendored files
 
-Currently the minimal set required by the public re-exports in
-`src/proto/index.ts`:
+Only what a demo or its `.dem.info` file can contain:
 
 - `netmessages.proto` — defines `net_*` (`CNETMsg_Tick`, `CNETMsg_StringCmd`,
   ...) and `svc_*` (`CSVCMsg_ServerInfo`, `CSVCMsg_SendTable`,
@@ -32,11 +31,9 @@ Currently the minimal set required by the public re-exports in
   `CSVCMsg_UpdateStringTable`, `CSVCMsg_GameEvent`, `CSVCMsg_GameEventList`,
   ...). Imports only `google/protobuf/descriptor.proto` (provided by `protoc`).
 
-This single file covers every message currently re-exported by
-`src/proto/index.ts`. Additional CS:GO `.proto` files
-(`cstrike15_usermessages.proto`, `cstrike15_gcmessages.proto`,
-`steammessages.proto`, etc.) can be added in later tasks when their messages
-are actually consumed; the generation script picks them up automatically.
+- `cstrike15_usermessages.proto` — the payloads of `CSVCMsg_UserMessage`.
+- `cstrike15_gcmessages.proto` — only the types that the user messages embed and
+  `CDataGCCStrike15_v2_MatchInfo`, the contents of a `.dem.info` file.
 
 ## Explicitly NOT vendored
 

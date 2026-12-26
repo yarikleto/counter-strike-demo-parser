@@ -27,12 +27,20 @@ import { TypedEventEmitter } from "./events/TypedEventEmitter.js";
 import type { ParserEventMap, Tier1EventMap } from "./events/ParserEventMap.js";
 import { ByteReader } from "./reader/ByteReader.js";
 import { BitReader } from "./reader/BitReader.js";
-import { parseHeader } from "./frame/header.js";
+import { HEADER_SIZE, parseHeader } from "./frame/header.js";
 import type { DemoHeader } from "./frame/header.js";
-import { iterateFrames } from "./frame/FrameParser.js";
+import { readBroadcastFrame, readFrame } from "./frame/FrameParser.js";
 import type { Frame } from "./frame/FrameParser.js";
-import { MessageDispatcher } from "./packet/MessageDispatch.js";
+import { MessageDispatcher, iterateRawMessages } from "./packet/MessageDispatch.js";
 import { CNETMsg_SetConVar, CSVCMsg_TempEntities } from "./proto/index.js";
+import { CSVCMsgEncryptedData } from "./generated/netmessages.js";
+import { decodeNetMessage } from "./packet/NetMessages.js";
+import { decodeUserCommand } from "./packet/UserCommandDecoder.js";
+import { ENCRYPTION_KEY_SIZE, decryptMessages } from "./crypto/encryptedMessages.js";
+import { decodeUserMessage } from "./events/UserMessages.js";
+import type { OpaqueUserMessageName } from "./events/UserMessages.js";
+import { openBroadcast } from "./convenience/gotvBroadcast.js";
+import type { BroadcastOptions } from "./convenience/gotvBroadcast.js";
 import type {
   CNETMsg_Tick,
   CSVCMsg_CreateStringTable,
@@ -56,17 +64,32 @@ import { parseStringTableEntries } from "./stringtables/StringTableParser.js";
 import { decompressSnappy } from "./stringtables/Compression.js";
 import { parseStringTableSnapshot } from "./stringtables/SnapshotParser.js";
 import type { DecodedSnapshotTable } from "./stringtables/SnapshotParser.js";
-import { EntityList, decodePacketEntities, decodeTempEntities } from "./entities/index.js";
+import {
+  EntityBaselines,
+  EntityList,
+  decodePacketEntities,
+  decodeTempEntities,
+} from "./entities/index.js";
 import type { Entity } from "./entities/Entity.js";
+import { collectChanges } from "./entities/EntityChange.js";
+import { getOrDecodeBaseline } from "./entities/InstanceBaseline.js";
+import type { ServerClass } from "./datatables/ServerClass.js";
+import type { PropertyValue } from "./properties/Property.js";
 import { hasTable } from "./entities/propIndex.js";
 import { NETMessages, SVCMessages } from "./generated/netmessages.js";
-import { decodeSounds } from "./packet/SoundsDecoder.js";
+import { SoundFlags, decodeSounds } from "./packet/SoundsDecoder.js";
 import { resolveHandle } from "./state/EntityHandle.js";
+import { resolveGameEvent } from "./state/GameEventReferences.js";
+import type { GameEventReferences } from "./state/GameEventReferences.js";
+import { PROJECTILE_TABLE, isMolotovLoop, projectileTypeOfModel } from "./state/Projectile.js";
+import type { ProjectileType } from "./state/Projectile.js";
+import { readEntityOrigin } from "./state/EntityOrigin.js";
 import { PurchaseTracker, purchaseFromEvent } from "./state/PurchaseTracker.js";
 import { userMessageName } from "./enums/UserMessageName.js";
 import { buildServerInfo } from "./state/ServerInfo.js";
 import type { TypedServerInfo } from "./state/ServerInfo.js";
 import { Player } from "./state/Player.js";
+import type { PlayerContext } from "./state/Player.js";
 import { Weapon } from "./state/Weapon.js";
 import { Team } from "./state/Team.js";
 import { GameRules } from "./state/GameRules.js";
@@ -119,13 +142,24 @@ export interface ParseProgressOptions {
 
 /** Iteration state of one parse, so it can be resumed across time slices. */
 interface ParseSession {
-  readonly reader: ByteReader;
+  reader: ByteReader;
+  baseOffset: number;
+  complete: boolean;
+  starved: boolean;
+  /** Size of the whole demo, or 0 when unknown. */
+  readonly totalBytes: number;
   readonly dispatcher: MessageDispatcher;
-  readonly frames: Generator<Frame>;
+  readonly readFrame: (reader: ByteReader) => Frame | null;
   /** Whether any frame has been read, i.e. `currentTick` is a real tick. */
   started: boolean;
   done: boolean;
 }
+
+export interface ParseStreamOptions extends ParseProgressOptions {
+  readonly totalBytes?: number;
+}
+
+export type DemoStream = ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>;
 
 /** Frames processed between clock checks in {@link DemoParser.parseAllAsync}. */
 const FRAMES_PER_CLOCK_CHECK = 256;
@@ -135,6 +169,9 @@ const FRAMES_PER_CLOCK_CHECK = 256;
  * identifies weapons without enumerating class names.
  */
 const WEAPON_TABLE = "DT_BaseCombatWeapon";
+
+/** `key_type` of messages encrypted with the key of the `.dem.info` file. */
+const PUBLIC_KEY_TYPE = 2;
 
 function isWeapon(entity: Entity): boolean {
   return hasTable(entity.serverClass, WEAPON_TABLE);
@@ -147,11 +184,9 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
   private _sendTables: SendTableRegistry | undefined;
   private _serverClasses: ServerClassRegistry | undefined;
   private _stringTables: StringTableManager | undefined;
-  /** Per-table-id history rings, keyed by table id. UpdateStringTable
-   * continues the same ring its corresponding CreateStringTable used. */
-  private readonly stringTableHistories = new Map<number, string[]>();
   /** Live entity list, populated as PacketEntities messages are decoded. */
   private readonly _entities: EntityList = new EntityList();
+  private readonly entityBaselines = new EntityBaselines();
   /**
    * Memoized typed ServerInfo overlay (TASK-035). Lazily built on first
    * access of `serverInfoState`. Both source values (`_serverInfo` and
@@ -238,8 +273,14 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
   private _soundPrecache: PrecacheTable | null = null;
   private _downloadables: PrecacheTable | null = null;
 
-  constructor(input: Uint8Array | ArrayBuffer) {
+  private dispatcher: MessageDispatcher | undefined;
+  private encryptionKey: Uint8Array | undefined;
+  private cancelled = false;
+  private readonly playerContext: PlayerContext;
+
+  constructor(input: Uint8Array | ArrayBuffer = new Uint8Array()) {
     super();
+    this.playerContext = this;
     this.buffer = input instanceof Uint8Array ? input : new Uint8Array(input);
   }
 
@@ -340,6 +381,67 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     return entity?.serverClass.className === "CCSPlayer" ? this.playerOf(entity) : undefined;
   }
 
+  playerBySlot(slot: number): Player | undefined {
+    const entity = this._entities.get(slot);
+    return entity?.serverClass.className === "CCSPlayer" ? this.playerOf(entity) : undefined;
+  }
+
+  playerByAccountId(accountId: number): Player | undefined {
+    const userId = this.userInfoIndex.userIdForAccountId(accountId);
+    return userId === undefined ? undefined : this.playerByUserId(userId);
+  }
+
+  playerBySteamId64(steamId64: string): Player | undefined {
+    const userId = this.userInfoIndex.userIdForXuid(steamId64);
+    return userId === undefined ? undefined : this.playerByUserId(userId);
+  }
+
+  /** Some events precede the entity they name (`inferno_startburn`); resolve those in `tickEnd`. */
+  resolveGameEvent(event: DecodedGameEvent): GameEventReferences {
+    return resolveGameEvent(event, this);
+  }
+
+  entityOwner(entity: Entity): Entity | undefined {
+    return this.referencedEntity(entity, "m_hOwnerEntity");
+  }
+
+  entityMoveParent(entity: Entity): Entity | undefined {
+    return this.referencedEntity(entity, "moveparent");
+  }
+
+  private referencedEntity(entity: Entity, prop: string): Entity | undefined {
+    const handle = entity.get("DT_BaseEntity", prop);
+    return typeof handle === "number" ? this.entityByHandle(handle) : undefined;
+  }
+
+  entityModel(entity: Entity): string | undefined {
+    const index = entity.get("DT_BaseEntity", "m_nModelIndex");
+    return typeof index === "number" ? this.modelPrecache.get(index) : undefined;
+  }
+
+  projectileType(entity: Entity): ProjectileType | undefined {
+    if (!entity.hasTable(PROJECTILE_TABLE)) return undefined;
+    const model = this.entityModel(entity);
+    return model === undefined ? undefined : projectileTypeOfModel(model);
+  }
+
+  get recordingPlayerSlot(): number | undefined {
+    const info = this._serverInfo;
+    if (info === undefined || info.isHltv === true) return undefined;
+    // The client's slot is 0-based, player entities start at 1.
+    return (info.playerSlot ?? 0) + 1;
+  }
+
+  /** The key comes from `extractPublicEncryptionKey`. Without it encrypted messages are skipped. */
+  setEncryptionKey(key: Uint8Array | undefined): void {
+    if (key !== undefined && key.length !== ENCRYPTION_KEY_SIZE) {
+      throw new RangeError(
+        `Encryption key must be ${ENCRYPTION_KEY_SIZE} bytes long, got ${key.length}`,
+      );
+    }
+    this.encryptionKey = key;
+  }
+
   /**
    * The entity a networked handle (`m_hOwnerEntity`, `m_hThrower`, ...)
    * points at, or `undefined` if it is invalid or its entity is gone.
@@ -362,6 +464,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * has zeros when the recording was cut short).
    */
   get tickRate(): number | undefined {
+    if (this.broadcastTickRate !== undefined) return this.broadcastTickRate;
     const fromServer = this.serverInfoState?.tickRate ?? 0;
     if (fromServer > 0) return fromServer;
     if (this._header === undefined) return undefined;
@@ -370,10 +473,28 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     return Number.isFinite(fromHeader) && fromHeader > 0 ? fromHeader : undefined;
   }
 
+  private broadcastTickRate: number | undefined;
+
+  get tickInterval(): number | undefined {
+    const { tickRate } = this;
+    return tickRate === undefined ? undefined : 1 / tickRate;
+  }
+
+  get currentTime(): number | undefined {
+    const { tickRate } = this;
+    return tickRate === undefined ? undefined : this._currentTick / tickRate;
+  }
+
   private playerOf(entity: Entity): Player {
     let player = this.playerOverlays.get(entity);
     if (player === undefined) {
-      player = new Player(entity.id, entity, this.userInfoIndex, this.weaponByHandle);
+      player = new Player(
+        entity.id,
+        entity,
+        this.userInfoIndex,
+        this.weaponByHandle,
+        this.playerContext,
+      );
       this.playerOverlays.set(entity, player);
     }
     return player;
@@ -382,11 +503,16 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
   private weaponOf(entity: Entity): Weapon {
     let weapon = this.weaponOverlays.get(entity);
     if (weapon === undefined) {
-      weapon = new Weapon(entity);
+      weapon = new Weapon(entity, this.playerByHandle);
       this.weaponOverlays.set(entity, weapon);
     }
     return weapon;
   }
+
+  private readonly playerByHandle = (handle: number): Player | undefined => {
+    const entity = resolveHandle(this._entities, handle);
+    return entity === undefined ? undefined : this.playerBySlot(entity.id);
+  };
 
   private readonly weaponByHandle = (handle: number): Weapon | undefined => {
     const entity = resolveHandle(this._entities, handle);
@@ -410,7 +536,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     const out: Team[] = [];
     for (const [, entity] of this._entities.entries()) {
       if (entity.serverClass.className === "CCSTeam") {
-        out.push(new Team(entity));
+        out.push(new Team(entity, (slot) => this.playerBySlot(slot)));
       }
     }
     this._teamsCache = out;
@@ -747,43 +873,135 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * @throws the `signal`'s abort reason when cancelled.
    */
   async parseAllAsync(options: ParseProgressOptions = {}): Promise<void> {
+    options.signal?.throwIfAborted();
+    await this.runSlices(this.beginParse(), options);
+  }
+
+  async parseStream(stream: DemoStream, options: ParseStreamOptions = {}): Promise<void> {
+    let head = new Uint8Array();
+    let session: ParseSession | undefined;
+    await this.consume(stream, options, (chunk) => {
+      if (session === undefined) {
+        head = concat(head, chunk);
+        if (head.length < HEADER_SIZE) return undefined;
+        session = this.beginParse(head, false, options.totalBytes ?? 0);
+      } else {
+        appendData(session, chunk);
+      }
+      return session;
+    });
+    if (session === undefined) this.beginParse(head); // Throws: there is no header.
+  }
+
+  async parseBroadcast(url: string, options: BroadcastOptions = {}): Promise<void> {
+    const { url: resolvedUrl, sync, fragments } = await openBroadcast(url, options);
+    this._header = {
+      magic: "HL2DEMO\0",
+      demoProtocol: sync.protocol,
+      networkProtocol: 0,
+      serverName: `GOTV Broadcast: ${resolvedUrl}`,
+      clientName: "GOTV Demo",
+      mapName: sync.map,
+      gameDirectory: "csgo",
+      playbackTime: 0,
+      playbackTicks: 0,
+      playbackFrames: 0,
+      signonLength: 0,
+    };
+    this.broadcastTickRate = sync.tps > 0 ? sync.tps : undefined;
+    const session = this.createSession(
+      new ByteReader(new Uint8Array()),
+      false,
+      0,
+      readBroadcastFrame,
+    );
+    this.emit("parseStart", this._header);
+    const signal = options.signal;
+    await this.consume(fragments, signal === undefined ? {} : { signal }, (chunk) => {
+      appendData(session, chunk);
+      return session;
+    });
+  }
+
+  private async consume(
+    stream: DemoStream,
+    options: ParseProgressOptions,
+    accept: (chunk: Uint8Array) => ParseSession | undefined,
+  ): Promise<void> {
+    options.signal?.throwIfAborted();
+    let session: ParseSession | undefined;
+    try {
+      for await (const chunk of iterateStream(stream)) {
+        options.signal?.throwIfAborted();
+        session = accept(chunk);
+        if (session === undefined) continue;
+        await this.runSlices(session, options);
+        if (session.done) return;
+      }
+    } catch (err) {
+      if (session !== undefined && !session.done) {
+        this.finish(session, { error: err instanceof Error ? err : new Error(String(err)) });
+      }
+      throw err;
+    }
+    if (session === undefined) return;
+    session.complete = true;
+    await this.runSlices(session, options);
+  }
+
+  private async runSlices(session: ParseSession, options: ParseProgressOptions): Promise<void> {
     const { onProgress, signal } = options;
     const sliceMs = options.yieldIntervalMs ?? 50;
-    signal?.throwIfAborted();
-    const session = this.beginParse();
+    session.starved = false;
     for (;;) {
       const sliceStart = performance.now();
-      while (!session.done && performance.now() - sliceStart < sliceMs) {
+      while (!session.done && !session.starved && performance.now() - sliceStart < sliceMs) {
         this.runFrames(session, FRAMES_PER_CLOCK_CHECK);
       }
       onProgress?.(this.progressOf(session));
-      if (session.done) return;
+      if (session.done || session.starved) return;
       await yieldToEventLoop();
       signal?.throwIfAborted();
     }
   }
 
+  cancel(): void {
+    this.cancelled = true;
+  }
+
   private progressOf(session: ParseSession): ParseProgress {
-    const totalBytes = this.buffer.length;
-    const bytesParsed = session.done ? totalBytes : session.reader.position;
+    const position = session.baseOffset + session.reader.position;
+    const totalBytes = Math.max(session.totalBytes, position);
+    const bytesParsed = session.done ? totalBytes : position;
     return {
       bytesParsed,
       totalBytes,
       tick: this._currentTick,
       totalTicks: this._header?.playbackTicks ?? 0,
-      fraction: totalBytes === 0 ? 1 : bytesParsed / totalBytes,
+      fraction: session.done ? 1 : session.totalBytes === 0 ? 0 : bytesParsed / totalBytes,
     };
   }
 
   /** Read the header and wire up message dispatch; no frames are parsed yet. */
-  private beginParse(): ParseSession {
-    if (this.buffer.length === 0) {
+  private beginParse(data = this.buffer, complete = true, totalBytes = data.length): ParseSession {
+    if (data.length === 0) {
       throw new Error("Empty demo file");
     }
 
-    const reader = new ByteReader(this.buffer);
+    const reader = new ByteReader(data);
     this._header = parseHeader(reader);
+    const session = this.createSession(reader, complete, totalBytes, readFrame);
+    this.emit("parseStart", this._header);
+    return session;
+  }
 
+  private createSession(
+    reader: ByteReader,
+    complete: boolean,
+    totalBytes: number,
+    readNextFrame: (reader: ByteReader) => Frame | null,
+  ): ParseSession {
+    this.cancelled = false;
     const dispatcher = new MessageDispatcher({
       onServerInfo: (info: CSVCMsg_ServerInfo) => {
         // Capture before emit so synchronous listeners that observe both
@@ -803,7 +1021,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
             "corrupt-stringtable",
             err,
             `CreateStringTable parse failed for "${msg.name ?? ""}"`,
-            reader.position,
+            this._lastFrameOffset,
           );
         }
       },
@@ -815,7 +1033,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
             "corrupt-stringtable",
             err,
             `UpdateStringTable parse failed for table id ${msg.tableId ?? -1}`,
-            reader.position,
+            this._lastFrameOffset,
           );
         }
       },
@@ -874,7 +1092,18 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       },
     });
 
-    return { reader, dispatcher, frames: iterateFrames(reader), started: false, done: false };
+    this.dispatcher = dispatcher;
+    return {
+      reader,
+      baseOffset: 0,
+      complete,
+      starved: false,
+      totalBytes,
+      dispatcher,
+      readFrame: readNextFrame,
+      started: false,
+      done: false,
+    };
   }
 
   /**
@@ -897,12 +1126,13 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
           );
           return;
         case SVCMessages.svc_Sounds:
-          if (this.listenerCount("sound") === 0) return;
-          for (const sound of decodeSounds(payload)) {
-            const file =
-              sound.scriptHash === 0 ? this.soundPrecache.get(sound.soundIndex) : undefined;
-            this.emit("sound", { tick: this._currentTick, file, ...sound });
+          if (this.listenerCount("sound") > 0 || this.listenerCount("molotovDetonated") > 0) {
+            this.handleSounds(payload);
           }
+          return;
+        case SVCMessages.svc_EncryptedData:
+          this.handleEncryptedData(payload);
+          return;
       }
     } catch (err) {
       this.emitParserError(
@@ -912,6 +1142,58 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
         this._lastFrameOffset,
       );
     }
+  }
+
+  private handleSounds(payload: Uint8Array): void {
+    const tick = this._currentTick;
+    for (const sound of decodeSounds(payload)) {
+      const file = sound.scriptHash === 0 ? this.soundPrecache.get(sound.soundIndex) : undefined;
+      this.emit("sound", { tick, file, ...sound });
+      if ((sound.flags & SoundFlags.Stop) === 0 || !isMolotovLoop(sound.scriptHash, file)) continue;
+      const projectile = this._entities.get(sound.entityId);
+      // The same stop is also sent for the weapon in the thrower's hands.
+      if (projectile?.serverClass.className !== "CMolotovProjectile") continue;
+      const thrower = this.entityOwner(projectile);
+      this.emit("molotovDetonated", {
+        tick,
+        projectile,
+        thrower: thrower === undefined ? undefined : this.playerBySlot(thrower.id),
+        position: readEntityOrigin(projectile),
+      });
+    }
+  }
+
+  private handleEncryptedData(payload: Uint8Array): void {
+    if (this.encryptionKey === undefined) return;
+    const { encrypted, keyType } = CSVCMsgEncryptedData.decode(payload);
+    // Only messages for everybody use the key of the match's info file.
+    if (keyType !== PUBLIC_KEY_TYPE || encrypted === undefined) return;
+    const messages = decryptMessages(encrypted, this.encryptionKey);
+    if (messages === undefined) {
+      throw new Error("svc_EncryptedData does not decrypt with this key");
+    }
+    this.dispatch(messages);
+  }
+
+  private dispatch(packet: Uint8Array): void {
+    if (this.listenerCount("netMessage") > 0) {
+      for (const { commandType, payload } of iterateRawMessages(packet)) {
+        try {
+          const decoded = decodeNetMessage(commandType, payload);
+          if (decoded !== undefined) {
+            this.emit("netMessage", { tick: this._currentTick, ...decoded });
+          }
+        } catch (err) {
+          this.emitParserError(
+            "corrupt-protobuf",
+            err,
+            `Protobuf decode failed for command id ${commandType}`,
+            this._lastFrameOffset,
+          );
+        }
+      }
+    }
+    this.dispatcher?.dispatch(packet);
   }
 
   private setConVar(name: string, value: string): void {
@@ -930,46 +1212,61 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * Process up to `maxFrames` frames of `session`. Sets `session.done` when
    * the demo ends or parsing has to stop.
    *
-   * Iterates frames defensively. `iterateFrames` is a generator that calls
-   * `readFrame`; any throw inside that generator (RangeError on truncation,
-   * "unknown command byte" on a corrupt frame header) propagates here. We
-   * capture `reader.position` BEFORE each `next()` so a thrown failure
-   * reports the offset where the failing read began.
+   * `readFrame` throws on truncation (RangeError) and on a corrupt frame
+   * header ("unknown command byte"). We capture the position before each call
+   * so a failure reports the offset where the failing read began. While a
+   * stream still delivers data, running out of it only means to wait.
    */
   private runFrames(session: ParseSession, maxFrames: number): void {
-    const { reader, dispatcher, frames } = session;
+    const { reader } = session;
     for (let n = 0; n < maxFrames; n++) {
-      this._lastFrameOffset = reader.position;
-      let next: IteratorResult<Frame>;
+      if (this.cancelled) {
+        this.finish(session, { cancelled: true });
+        return;
+      }
+      const start = reader.position;
+      this._lastFrameOffset = session.baseOffset + start;
+      if (start >= reader.length) {
+        if (session.complete) this.finish(session, { incomplete: true });
+        else session.starved = true;
+        return;
+      }
+      let frame: Frame | null;
       try {
-        next = frames.next();
+        frame = session.readFrame(reader);
       } catch (err) {
+        if (err instanceof RangeError && !session.complete) {
+          reader.position = start;
+          session.starved = true;
+          return;
+        }
         const classified = classifyFrameError(err);
-        // The frames before the failing one are complete, and so is their tick.
-        if (session.started) this.endTick();
         this.emitParserError(classified.kind, err, classified.message, this._lastFrameOffset);
         // A frame-header desync cannot be re-synced (we'd be guessing where
         // the next valid header begins). Both `truncated` and `invalid-frame`
-        // terminate the parse cleanly.
-        session.done = true;
+        // terminate the parse cleanly. The frames before the failing one are
+        // complete, and so is their tick.
+        this.finish(
+          session,
+          classified.kind === "truncated" ? { incomplete: true } : { error: toError(err) },
+        );
         return;
       }
-      if (next.done === true) {
-        if (session.started) this.endTick();
-        session.done = true;
+      if (frame === null) {
+        this.finish(session, {});
         return;
       }
-      const frame = next.value;
       // Update current tick before dispatching so event listeners always read
       // the correct frame tick when they access `parser.currentTick`.
-      if (frame.tick !== this._currentTick) {
+      if (!session.started || frame.tick !== this._currentTick) {
         if (session.started) this.endTick();
         this._currentTick = frame.tick;
+        session.started = true;
+        this.emit("tickStart", frame.tick);
       }
-      session.started = true;
       try {
         if (frame.packetData) {
-          dispatcher.dispatch(frame.packetData);
+          this.dispatch(frame.packetData);
         }
         if (frame.dataTablesData !== undefined && this._sendTables === undefined) {
           const { sendTables, serverClasses } = parseDataTables(frame.dataTablesData);
@@ -979,6 +1276,8 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
             registry.register(sc);
           }
           this._serverClasses = registry;
+          this.emit("dataTablesReady", { sendTables, serverClasses: registry });
+          this.emitBaselines(registry.all());
         }
         if (frame.consoleCmdData !== undefined) {
           this.emit("consoleCommand", {
@@ -987,16 +1286,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
           });
         }
         if (frame.userCmdData !== undefined) {
-          // Surface the raw command-encoding blob as a Uint8Array view —
-          // matches the `unknownMessage` payload convention. No copy: the
-          // Buffer returned by FrameParser already aliases the input
-          // buffer, so callers who need ownership should clone explicitly.
-          this.emit("userCommand", {
-            tick: frame.tick,
-            playerSlot: frame.playerSlot,
-            sequence: frame.userCmdData.sequence,
-            data: frame.userCmdData.data,
-          });
+          this.handleUserCommand(frame, frame.userCmdData);
         }
         if (frame.customData !== undefined) {
           this.emit("customData", {
@@ -1037,10 +1327,34 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
             : `Frame body decode failed: ${err instanceof Error ? err.message : String(err)}`,
           this._lastFrameOffset,
         );
-        session.done = true;
+        this.finish(session, isTruncation ? { incomplete: true } : { error: toError(err) }, false);
         return;
       }
     }
+  }
+
+  private finish(
+    session: ParseSession,
+    { incomplete = false, cancelled = false, error }: Partial<ParserEventMap["parseEnd"]>,
+    tickComplete = true,
+  ): void {
+    session.done = true;
+    if (tickComplete && session.started) this.endTick();
+    this.emit("parseEnd", { incomplete, cancelled, error });
+  }
+
+  private handleUserCommand(
+    { tick, playerSlot }: Frame,
+    { sequence, data }: NonNullable<Frame["userCmdData"]>,
+  ): void {
+    if (this.listenerCount("userCommand") === 0) return;
+    let command;
+    try {
+      command = decodeUserCommand(data);
+    } catch (err) {
+      this.emitParserError("other", err, "User command decode failed", this._lastFrameOffset);
+    }
+    this.emit("userCommand", { tick, playerSlot, sequence, data, command });
   }
 
   /**
@@ -1055,7 +1369,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     message: string,
     byteOffset: number,
   ): void {
-    const errCause = cause instanceof Error ? cause : new Error(String(cause));
+    const errCause = toError(cause);
     const offset = Number.isFinite(byteOffset) && byteOffset >= 0 ? byteOffset : 0;
     this.emit("parserError", {
       kind,
@@ -1084,9 +1398,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       userDataSizeBits: msg.userDataSizeBits ?? 0,
       flags: msg.flags ?? 0,
     });
-    const tableId = this._stringTables.register(table);
-    const history: string[] = [];
-    this.stringTableHistories.set(tableId, history);
+    this._stringTables.register(table);
 
     const stringData = msg.stringData;
     const numEntries = msg.numEntries ?? 0;
@@ -1102,20 +1414,50 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
         // never sets this on the wire. demoinfocs panics if it's set.
         const dictBit = bitReader.readBit();
         if (dictBit === 0) {
-          parseStringTableEntries(bitReader, table, numEntries, history);
+          parseStringTableEntries(bitReader, table, numEntries);
         }
       }
     }
-    if (table.name === "userinfo" && this._userInfoIndex !== null) {
-      this._userInfoIndex.refresh();
-    }
+    this.stringTableChanged(table.name);
     this.emit("stringTableCreated", { name: table.name, table });
   }
 
   /**
+   * Whether purchases come from the `item_purchase` game event. Demos recorded
+   * by a player have it for everyone, while they only have the counters of
+   * the players in sight.
+   */
+  private get hasPurchaseEvents(): boolean {
+    return this.recordingPlayerSlot !== undefined;
+  }
+
+  private emitBaselines(serverClasses: readonly ServerClass[]): void {
+    if (this.listenerCount("baselineUpdated") === 0 || this._stringTables === undefined) return;
+    for (const serverClass of serverClasses) {
+      const baseline = getOrDecodeBaseline(serverClass, this._stringTables);
+      if (baseline === undefined) continue;
+      const values = new Map(
+        baseline.propIndices.map((propIndex, i) => [propIndex, baseline.values[i]!] as const),
+      );
+      this.emit("baselineUpdated", { serverClass, values });
+    }
+  }
+
+  private stringTableChanged(name: string, keys?: readonly string[]): void {
+    if (name === "userinfo") {
+      this._userInfoIndex?.refresh();
+    } else if (name === "instancebaseline") {
+      const changed = (this._serverClasses?.all() ?? []).filter(
+        ({ classId }) => keys === undefined || keys.includes(String(classId)),
+      );
+      for (const serverClass of changed) serverClass.cachedBaseline = undefined;
+      this.emitBaselines(changed);
+    }
+  }
+
+  /**
    * Decode a CSVCMsg_UpdateStringTable and apply it to the existing table.
-   * Looks up the table by wire id and threads the same history ring used
-   * for the original CreateStringTable. Emits `stringTableUpdated` with
+   * Looks up the table by wire id. Emits `stringTableUpdated` with
    * `{ name, changedEntries }`.
    */
   private handleUpdateStringTable(msg: CSVCMsg_UpdateStringTable): void {
@@ -1123,7 +1465,6 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     const tableId = msg.tableId ?? -1;
     const table = this._stringTables.getById(tableId);
     if (table === undefined) return;
-    const history = this.stringTableHistories.get(tableId) ?? [];
     const stringData = msg.stringData;
     const numChangedEntries = msg.numChangedEntries ?? 0;
     if (stringData === undefined || stringData.length === 0 || numChangedEntries <= 0) {
@@ -1133,16 +1474,16 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     // Leading dictionary-encode flag (always 0 in CSGO demos).
     const dictBit = bitReader.readBit();
     if (dictBit !== 0) return;
-    const { changedEntries } = parseStringTableEntries(
+    const { changedEntries, changes } = parseStringTableEntries(
       bitReader,
       table,
       numChangedEntries,
-      history,
     );
-    if (table.name === "userinfo" && this._userInfoIndex !== null) {
-      this._userInfoIndex.refresh();
-    }
-    this.emit("stringTableUpdated", { name: table.name, changedEntries });
+    this.stringTableChanged(
+      table.name,
+      changes.map(({ key }) => key),
+    );
+    this.emit("stringTableUpdated", { name: table.name, table, changedEntries, changes });
   }
 
   /**
@@ -1154,9 +1495,8 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
    * Behaviour:
    *   - For every decoded table whose name is already registered, entries
    *     are overwritten by index — `entries[i]` of the snapshot becomes the
-   *     StringTable's entry at index `i`. Client-only entries (typically
-   *     `userinfo`'s reserved bot slots) are appended after the regular
-   *     entries.
+   *     StringTable's entry at index `i`. Client-only entries are left out:
+   *     the recording client numbers them separately.
    *   - For every decoded table whose name is NOT registered yet, a fresh
    *     `StringTable` is created with `maxEntries: max(numEntries, 256)` and
    *     zero defaults for the rest of the construction fields, then
@@ -1175,13 +1515,9 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
     if (this._stringTables === undefined) {
       this._stringTables = new StringTableManager();
     }
-    let userInfoTouched = false;
     for (const decoded of snapshot.tables) {
       this.applySnapshotTable(decoded);
-      if (decoded.name === "userinfo") userInfoTouched = true;
-    }
-    if (userInfoTouched && this._userInfoIndex !== null) {
-      this._userInfoIndex.refresh();
+      this.stringTableChanged(decoded.name);
     }
     this.emit("stringTableSnapshot", { tick, snapshot });
   }
@@ -1205,7 +1541,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       // floor of 256 — the common Source convention; large enough to
       // accommodate any subsequent UpdateStringTable that may target this
       // table while keeping `setEntry`'s range check meaningful.
-      const maxEntries = Math.max(decoded.entries.length + decoded.clientEntries.length, 256);
+      const maxEntries = Math.max(decoded.entries.length, 256);
       table = new StringTable({
         name: decoded.name,
         maxEntries,
@@ -1214,10 +1550,7 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
         userDataSizeBits: 0,
         flags: 0,
       });
-      const tableId = this._stringTables.register(table);
-      // Mirror CreateStringTable: every registered table needs a history ring
-      // so a later UpdateStringTable can reuse the same dictionary slot.
-      this.stringTableHistories.set(tableId, []);
+      this._stringTables.register(table);
     }
     // Overwrite regular entries by index. Skip out-of-range indices defensively
     // — a snapshot from a re-recorded demo could legitimately exceed the
@@ -1228,17 +1561,6 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       if (i >= table.maxEntries) break;
       const userData = entry.data.byteLength > 0 ? entry.data : undefined;
       table.setEntry(i, entry.key, userData);
-    }
-    // Append client entries after the regular ones, continuing the index
-    // sequence. This matches the Source convention where client-only userinfo
-    // slots (reserved bot entries) live above the player count.
-    const clientStart = decoded.entries.length;
-    for (let i = 0; i < decoded.clientEntries.length; i++) {
-      const idx = clientStart + i;
-      if (idx >= table.maxEntries) break;
-      const entry = decoded.clientEntries[i];
-      const userData = entry.data.byteLength > 0 ? entry.data : undefined;
-      table.setEntry(idx, entry.key, userData);
     }
   }
 
@@ -1261,6 +1583,10 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       this._teamsCache = null;
     } else if (hasTable(entity.serverClass, WEAPON_TABLE)) {
       this._weaponsCache = null;
+    } else if (className === "CCSGameRulesProxy") {
+      this._gameRulesCache = null;
+    } else if (className === "CCSPlayerResource") {
+      this._playerResourceCache = null;
     }
   }
 
@@ -1297,29 +1623,46 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       return;
     }
     // Checked once per message: the hooks below run for every entity update.
-    const tracksPurchases = this.listenerCount("itemPurchased") > 0;
+    const tracksPurchases = this.listenerCount("itemPurchased") > 0 && !this.hasPurchaseEvents;
+    const onChange = (
+      entity: Entity,
+      oldValues: ReadonlyMap<number, PropertyValue | undefined>,
+    ): void => {
+      const changes = collectChanges(entity, oldValues);
+      if (changes.length > 0) {
+        this.emit("entityPropsChanged", { tick: this._currentTick, entity, changes });
+      }
+    };
     try {
-      decodePacketEntities(msg, this._entities, this._serverClasses, this._stringTables, {
-        onCreate: (entity) => {
-          this.invalidateOverlayCache(entity);
-          if (tracksPurchases && entity.serverClass.className === "CCSPlayer") {
-            this.purchases.onCreate(entity, this._currentTick);
-          }
-          this.emit("entityCreated", entity);
-          this.feedRoundTracker(entity);
+      decodePacketEntities(
+        msg,
+        this._entities,
+        this._serverClasses,
+        this._stringTables,
+        {
+          onCreate: (entity) => {
+            this.invalidateOverlayCache(entity);
+            if (tracksPurchases && entity.serverClass.className === "CCSPlayer") {
+              this.purchases.onCreate(entity, this._currentTick);
+            }
+            this.emit("entityCreated", entity);
+            this.feedRoundTracker(entity);
+          },
+          onUpdate: (entity, changed) => {
+            if (tracksPurchases && entity.serverClass.className === "CCSPlayer") {
+              this.purchases.onUpdate(entity, this._currentTick, changed);
+            }
+            this.emit("entityUpdated", entity);
+            this.feedRoundTracker(entity);
+          },
+          onDelete: (entity) => {
+            this.invalidateOverlayCache(entity);
+            this.emit("entityDeleted", entity);
+          },
+          ...(this.listenerCount("entityPropsChanged") > 0 && { onChange }),
         },
-        onUpdate: (entity, changed) => {
-          if (tracksPurchases && entity.serverClass.className === "CCSPlayer") {
-            this.purchases.onUpdate(entity, this._currentTick, changed);
-          }
-          this.emit("entityUpdated", entity);
-          this.feedRoundTracker(entity);
-        },
-        onDelete: (entity) => {
-          this.invalidateOverlayCache(entity);
-          this.emit("entityDeleted", entity);
-        },
-      });
+        this.entityBaselines,
+      );
     } catch (err) {
       // Per-prop decoder divergence (TASK-021a) or flatten miscount
       // (TASK-018a) can desync the bit stream mid-message. Each
@@ -1413,10 +1756,10 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
       return;
     }
     if (name !== "item_purchase" || this.listenerCount("itemPurchased") === 0) return;
-    // Only demos without the purchase counters need the event.
     if (typeof data.userid !== "number" || typeof data.weapon !== "string") return;
     const player = this.playerByUserId(data.userid);
-    if (player === undefined || this.purchases.supports(player.entity.serverClass)) return;
+    if (player === undefined) return;
+    if (!this.hasPurchaseEvents && this.purchases.supports(player.entity.serverClass)) return;
     this.emit("itemPurchased", purchaseFromEvent(data.weapon, player, this._currentTick));
   }
 
@@ -1443,12 +1786,31 @@ export class DemoParser extends TypedEventEmitter<ParserEventMap> {
   private handleUserMessage(msg: CSVCMsg_UserMessage): void {
     if (this.listenerCount("userMessage") > 0) {
       const id = msg.msgType ?? 0;
-      this.emit("userMessage", {
-        tick: this._currentTick,
-        id,
-        name: userMessageName(id),
-        data: msg.msgData ?? new Uint8Array(),
-      });
+      const data = msg.msgData ?? new Uint8Array();
+      const base = { tick: this._currentTick, id, data };
+      let decoded;
+      let isCorrupt = false;
+      try {
+        decoded = decodeUserMessage(id, data);
+      } catch (err) {
+        isCorrupt = true;
+        this.emitParserError(
+          "corrupt-protobuf",
+          err,
+          `User message ${userMessageName(id) ?? id} decode failed`,
+          this._lastFrameOffset,
+        );
+      }
+      this.emit(
+        "userMessage",
+        decoded === undefined
+          ? {
+              ...base,
+              name: isCorrupt ? undefined : (userMessageName(id) as OpaqueUserMessageName),
+              message: undefined,
+            }
+          : { ...base, ...decoded },
+      );
     }
     const ctx = this.buildChatMessageContext();
     const decoded = decodeChatMessage(msg, ctx);
@@ -1664,4 +2026,49 @@ function classifyFrameError(err: unknown): {
     return { kind: "other", message: err.message };
   }
   return { kind: "other", message: String(err) };
+}
+
+function toError(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value));
+}
+
+/**
+ * Give a session more data. The old bytes are never written to, because
+ * payloads that listeners kept are views into them.
+ */
+function appendData(session: ParseSession, chunk: Uint8Array): void {
+  const { reader } = session;
+  const rest = reader.readBytes(reader.length - reader.position);
+  session.baseOffset += reader.position - rest.length;
+  session.reader = new ByteReader(rest.length === 0 ? chunk : concat(rest, chunk));
+}
+
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
+/** `ReadableStream` is not async iterable in every browser. */
+async function* iterateStream(stream: DemoStream): AsyncGenerator<Uint8Array, void, undefined> {
+  if (!("getReader" in stream)) {
+    yield* stream;
+    return;
+  }
+  const reader = stream.getReader();
+  let finished = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        finished = true;
+        return;
+      }
+      yield value;
+    }
+  } finally {
+    if (!finished) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }

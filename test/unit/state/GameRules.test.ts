@@ -81,7 +81,12 @@ describe("GameRules overlay — construction", () => {
     expect(() => new GameRules(entity)).not.toThrow();
   });
 
-  it.each(REQUIRED_PROPS.map((p) => p.varName))(
+  it("reads bombSite as 0 in demos from before Retakes, which lack m_iBombSite", () => {
+    const props = REQUIRED_PROPS.filter((p) => p.varName !== "m_iBombSite");
+    expect(new GameRules(makeFakeEntity(props, new Map())).bombSite).toBe(0);
+  });
+
+  it.each(REQUIRED_PROPS.map((p) => p.varName).filter((name) => name !== "m_iBombSite"))(
     'throws a clear error when prop "%s" is missing from the schema',
     (missing) => {
       const present = REQUIRED_PROPS.filter((p) => p.varName !== missing);

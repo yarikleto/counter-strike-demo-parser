@@ -43,10 +43,8 @@
  *        circular buffer). A subsequent entry's history-prefix reference
  *        reads from this ring.
  *
- * The ring is shared across the entire create+update lifecycle of one
- * table — UpdateStringTable does NOT reset it. The implementation here
- * accepts an optional pre-existing history ring so the dispatcher can
- * thread the same ring through subsequent updates.
+ * The ring only spans one message: every Create and Update message starts
+ * with an empty one.
  *
  * NOTE: A common confusion is whether the `userinfo` table's userdata is
  * also bit-aligned. It isn't — once we've read the 14-bit length, the
@@ -75,6 +73,13 @@ const MAX_USERDATA_BITS = 14;
  * MAX_VALUE_LEN is 1024 for misc tables; we go a little higher to be safe). */
 const MAX_STRING_LENGTH = 4096;
 
+export interface StringTableChange {
+  readonly index: number;
+  readonly key: string;
+  readonly userData: Uint8Array | undefined;
+  readonly oldUserData: Uint8Array | undefined;
+}
+
 /**
  * Result of parsing one CreateStringTable or UpdateStringTable payload.
  * `changedEntries` is the ordered list of entries created or modified by
@@ -83,28 +88,26 @@ const MAX_STRING_LENGTH = 4096;
  */
 export interface ParseStringTableResult {
   changedEntries: StringTableEntry[];
+  changes: StringTableChange[];
 }
 
 /**
- * Decode `numEntries` entries from `bitReader` into `table`, threading the
- * shared history ring through. Returns the list of entries that changed
- * (in wire order), suitable for emitting as an event payload.
+ * Decode `numEntries` entries from `bitReader` into `table`, Returns
+ * the list of entries that changed (in wire order), suitable for emitting as
+ * an event payload.
  *
  * Mutation: this function appends/overwrites entries on `table` as it goes.
  * It does not assume the table started empty — UpdateStringTable calls in
  * with the same table that CreateStringTable populated.
- *
- * The history ring is mutated: each resolved entry string is pushed into
- * the ring, evicting the oldest slot when full. Pass the same `history`
- * array to subsequent updates of the same table.
  */
 export function parseStringTableEntries(
   bitReader: BitReader,
   table: StringTable,
   numEntries: number,
-  history: string[] = [],
 ): ParseStringTableResult {
   const changedEntries: StringTableEntry[] = [];
+  const changes: StringTableChange[] = [];
+  const history: string[] = [];
   let lastIndex = -1;
 
   for (let i = 0; i < numEntries; i++) {
@@ -171,8 +174,11 @@ export function parseStringTableEntries(
       key = existing?.key ?? "";
     }
 
-    const stored = table.setEntry(index, key, userData);
-    changedEntries.push(stored);
+    // No userdata in the message means "unchanged", not "cleared".
+    const oldUserData = table.getByIndex(index)?.userData;
+    userData ??= oldUserData;
+    changedEntries.push(table.setEntry(index, key, userData));
+    changes.push({ index, key, userData, oldUserData });
 
     // 4. Push the resolved entry string onto the history ring. We push the
     // key we just stored (whether new or carried over) — the ring tracks
@@ -186,7 +192,7 @@ export function parseStringTableEntries(
     }
   }
 
-  return { changedEntries };
+  return { changedEntries, changes };
 }
 
 /**

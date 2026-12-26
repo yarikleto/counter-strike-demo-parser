@@ -74,7 +74,12 @@ const OFFSET_XUID = 8;
 const OFFSET_NAME = 16;
 const NAME_LENGTH = 128;
 const OFFSET_USER_ID = 144;
+const OFFSET_GUID = 148;
+const GUID_LENGTH = 33;
+const OFFSET_FRIENDS_ID = 184;
+const OFFSET_FRIENDS_NAME = 188;
 const OFFSET_FAKEPLAYER = 316;
+const OFFSET_HLTV = 320;
 
 /**
  * Typed roll-up of a single `player_info_t` entry, suitable for direct
@@ -92,6 +97,12 @@ export interface UserInfo {
   readonly xuid: string;
   /** True if `fakeplayer` byte was non-zero (a bot, not a human). */
   readonly isFakePlayer: boolean;
+  readonly isHltv: boolean;
+  /** Steam ID in its old text form, e.g. `"STEAM_1:0:1234"`; `"BOT"` for bots. */
+  readonly guid: string;
+  /** Steam account ID, the low 32 bits of the SteamID64; 0 for bots. */
+  readonly friendsId: number;
+  readonly friendsName: string;
   /**
    * Entity slot this user occupies — the index into the `userinfo` table
    * where the matching `player_info_t` blob lives. On CS:GO this is also
@@ -111,6 +122,7 @@ export class UserInfoIndex {
   private readonly slotToUserId = new Map<number, number>();
   /** SteamID64 (decimal) -> userId, for humans only (bots have xuid "0"). */
   private readonly xuidToUserId = new Map<string, number>();
+  private readonly accountIdToUserId = new Map<number, number>();
 
   constructor(manager: StringTableManager) {
     this.manager = manager;
@@ -127,6 +139,7 @@ export class UserInfoIndex {
     this.userIdToInfo.clear();
     this.slotToUserId.clear();
     this.xuidToUserId.clear();
+    this.accountIdToUserId.clear();
 
     const table = this.manager.getByName("userinfo");
     if (table === undefined) return;
@@ -143,7 +156,10 @@ export class UserInfoIndex {
       this.userIdToSlot.set(decoded.userId, slot);
       this.slotToUserId.set(slot, decoded.userId);
       this.userIdToInfo.set(decoded.userId, decoded.info);
-      if (decoded.info.xuid !== "0") this.xuidToUserId.set(decoded.info.xuid, decoded.userId);
+      if (decoded.info.xuid !== "0") {
+        this.xuidToUserId.set(decoded.info.xuid, decoded.userId);
+        this.accountIdToUserId.set(decoded.info.friendsId, decoded.userId);
+      }
     }
   }
 
@@ -182,6 +198,10 @@ export class UserInfoIndex {
   userIdForXuid(xuid: string): number | undefined {
     return this.xuidToUserId.get(xuid);
   }
+
+  userIdForAccountId(accountId: number): number | undefined {
+    return this.accountIdToUserId.get(accountId);
+  }
 }
 
 /**
@@ -202,28 +222,35 @@ function decodePlayerInfo(
   let xuid: bigint;
   let userId: number;
   let fakeplayer: number;
-  let nameRaw: Uint8Array;
+  let isHltv: boolean;
+  let friendsId: number;
   try {
     xuid = view.getBigUint64(OFFSET_XUID);
-    nameRaw = blob.subarray(OFFSET_NAME, OFFSET_NAME + NAME_LENGTH);
     userId = view.getInt32(OFFSET_USER_ID);
+    friendsId = view.getUint32(OFFSET_FRIENDS_ID);
     fakeplayer = view.getUint8(OFFSET_FAKEPLAYER);
+    isHltv = view.getUint8(OFFSET_HLTV) !== 0;
   } catch {
     return undefined;
   }
 
-  // Truncate `name` at the first null byte (Source's fixed-width string
-  // convention — same shape ByteReader.readString produces).
-  const nullIndex = nameRaw.indexOf(0);
-  const nameEnd = nullIndex === -1 ? nameRaw.length : nullIndex;
-  const name = decodeUtf8(nameRaw, 0, nameEnd);
-
   const info: UserInfo = Object.freeze({
-    name,
+    name: readFixedString(blob, OFFSET_NAME, NAME_LENGTH),
     xuid: xuid.toString(),
     isFakePlayer: fakeplayer !== 0,
+    isHltv,
+    guid: readFixedString(blob, OFFSET_GUID, GUID_LENGTH),
+    friendsId,
+    friendsName: readFixedString(blob, OFFSET_FRIENDS_NAME, NAME_LENGTH),
     entitySlot,
   });
 
   return { userId, info };
+}
+
+/** Source's fixed-width strings end at the first null byte. */
+function readFixedString(blob: Uint8Array, offset: number, length: number): string {
+  const raw = blob.subarray(offset, offset + length);
+  const nullIndex = raw.indexOf(0);
+  return decodeUtf8(raw, 0, nullIndex === -1 ? raw.length : nullIndex);
 }

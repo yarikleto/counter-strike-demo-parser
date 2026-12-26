@@ -36,6 +36,16 @@ import type { SoundData } from "../packet/SoundsDecoder.js";
 import type { ItemPurchasedEvent } from "../state/PurchaseTracker.js";
 import type { StringTable } from "../stringtables/StringTable.js";
 import type { StringTableEntry } from "../stringtables/StringTable.js";
+import type { StringTableChange } from "../stringtables/StringTableParser.js";
+import type { SendTableRegistry } from "../datatables/SendTableRegistry.js";
+import type { ServerClassRegistry } from "../datatables/ServerClassRegistry.js";
+import type { ServerClass } from "../datatables/ServerClass.js";
+import type { PropertyValue, Vector3 } from "../properties/Property.js";
+import type { EntityPropChange } from "../entities/EntityChange.js";
+import type { DemoHeader } from "../frame/header.js";
+import type { NetMessage } from "../packet/NetMessages.js";
+import type { UserCommand } from "../packet/UserCommandDecoder.js";
+import type { OpaqueUserMessageName, UserMessage } from "./UserMessages.js";
 import type { DecodedStringTableSnapshot } from "../stringtables/SnapshotParser.js";
 import type { CSVCMsg_ServerInfo } from "../proto/index.js";
 import type { RoundStateChange } from "../state/RoundTracker.js";
@@ -196,6 +206,58 @@ export interface Tier2EventMap {
  * descriptor table.
  */
 export interface Tier3EventMap {
+  parseStart: DemoHeader;
+  parseEnd: {
+    /**
+     * The demo stops without its end marker, as when the server crashed or
+     * the file was cut. Everything up to there was parsed.
+     */
+    readonly incomplete: boolean;
+    readonly cancelled: boolean;
+    readonly error: Error | undefined;
+  };
+  tickStart: number;
+  /**
+   * The demo's class schema is known. No entity exists yet, so this is where
+   * to look up classes and props once for the whole demo.
+   */
+  dataTablesReady: {
+    readonly sendTables: SendTableRegistry;
+    readonly serverClasses: ServerClassRegistry;
+  };
+  /**
+   * The values that new entities of a class start with were set or changed.
+   * `values` is keyed by flat-prop index, see `serverClass.flattenedProps`.
+   */
+  baselineUpdated: {
+    readonly serverClass: ServerClass;
+    readonly values: ReadonlyMap<number, PropertyValue>;
+  };
+  /** Fires right before `entityUpdated`, and not for new entities. Costs time per changed prop. */
+  entityPropsChanged: {
+    readonly tick: number;
+    readonly entity: Entity;
+    readonly changes: readonly EntityPropChange[];
+  };
+  /**
+   * A molotov or incendiary grenade broke, on the ground or in the air.
+   * Derived from the sound of the burning bottle, because GOTV demos lack the
+   * `molotov_detonate` game event.
+   */
+  molotovDetonated: {
+    readonly tick: number;
+    readonly projectile: Entity;
+    readonly thrower: Player | undefined;
+    readonly position: Vector3 | undefined;
+  };
+  /**
+   * Any network message, decoded; narrow it by `name`, e.g.
+   * `"svc_FixAngle"`. Fires before the parser acts on the message. Add a
+   * listener only when nothing else has the data: everything gets decoded
+   * twice then. Undecodable messages are reported as `parserError`, unknown
+   * ones as `unknownMessage`.
+   */
+  netMessage: NetMessage & { readonly tick: number };
   /** Emitted when the round phase transitions (warmup/freeze/live/over). */
   roundStateChanged: RoundStateChange;
   /** Emitted when the `CSVCMsg_ServerInfo` signon message is decoded. */
@@ -203,7 +265,12 @@ export interface Tier3EventMap {
   /** Emitted when a new string table is created from `CSVCMsg_CreateStringTable`. */
   stringTableCreated: { name: string; table: StringTable };
   /** Emitted when a string table is updated from `CSVCMsg_UpdateStringTable`. */
-  stringTableUpdated: { name: string; changedEntries: StringTableEntry[] };
+  stringTableUpdated: {
+    name: string;
+    table: StringTable;
+    changedEntries: StringTableEntry[];
+    changes: readonly StringTableChange[];
+  };
   /**
    * Fires once per `dem_stringtables` snapshot frame encountered. The payload
    * is the fully-decoded snapshot — power users can inspect the tables /
@@ -245,8 +312,9 @@ export interface Tier3EventMap {
   };
   /**
    * A player bought something. Derived from the players' networked purchase
-   * counters, because GOTV demos lack the `item_purchase` game event; demos
-   * without the counters fall back to that event. Fires once per item.
+   * counters, because GOTV demos lack the `item_purchase` game event. Demos
+   * recorded by a player, and those without the counters, use that event.
+   * Fires once per item.
    */
   itemPurchased: ItemPurchasedEvent;
   /**
@@ -262,17 +330,16 @@ export interface Tier3EventMap {
    */
   sound: SoundData & { readonly tick: number; readonly file: string | undefined };
   /**
-   * Any user message (chat, HUD text, damage reports, ...), undecoded.
-   * `name` is Valve's name without `CS_UM_`, e.g. `"SayText2"`; `undefined`
-   * for unknown ids. `data` is a view into the parser's buffer: copy it to
-   * keep it. Chat also arrives decoded as `chatMessage`.
+   * Any user message (chat, HUD text, damage reports, ...). `name` is
+   * Valve's name without `CS_UM_`, e.g. `"SayText2"`; narrow `message` by it.
+   * Both are `undefined` for unknown ids and corrupt payloads. `data` is the
+   * undecoded payload, a view into the parser's buffer: copy it to keep it.
+   * Chat also arrives as `chatMessage`.
    */
-  userMessage: {
-    readonly tick: number;
-    readonly id: number;
-    readonly name: string | undefined;
-    readonly data: Uint8Array;
-  };
+  userMessage: { readonly tick: number; readonly id: number; readonly data: Uint8Array } & (
+    | UserMessage
+    | { readonly name: OpaqueUserMessageName | undefined; readonly message: undefined }
+  );
   /** Emitted when an entity is created via `CSVCMsg_PacketEntities`. */
   entityCreated: Entity;
   /** Emitted when an entity is updated via `CSVCMsg_PacketEntities`. */
@@ -344,9 +411,8 @@ export interface Tier3EventMap {
    * Fires for every `dem_usercmd` frame — a single client's outgoing input
    * command (movement, view-angle, button bits) captured at record time.
    * `sequence` is the client's monotonically increasing send number;
-   * `data` is the raw command-encoding blob (decoder is the consumer's
-   * responsibility — the format is a complex bit-packed structure that this
-   * library does not unpack).
+   * `command` is the decoded input, `undefined` when it is corrupt; `data`
+   * is what it was decoded from.
    *
    * `playerSlot` from the frame header identifies which client issued the
    * command. Bot-driven competitive demos typically have zero usercmd
@@ -359,6 +425,7 @@ export interface Tier3EventMap {
     readonly playerSlot: number;
     readonly sequence: number;
     readonly data: Uint8Array;
+    readonly command: UserCommand | undefined;
   };
   /**
    * Fires for every `dem_customdata` frame — plugin-specific blobs that

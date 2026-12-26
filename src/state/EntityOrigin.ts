@@ -18,19 +18,26 @@
  * (`coordFromCell`). Reading `m_vecOrigin` alone yields cell-relative values
  * such as (11, 4, 6) instead of world coordinates such as (-2426, -1400, 12).
  *
- * CCSPlayer is the exception: it networks a full-precision origin via
+ * Some classes (`CFuncRotating`) replace that `m_vecOrigin` with a prop of
+ * their own that has world coordinates; the prop's flags tell them apart.
+ *
+ * CCSPlayer is another exception: it networks a full-precision origin via
  * `DT_CS(Non)LocalPlayerExclusive` — see `Player.position`.
  */
 import type { Entity } from "../entities/Entity.js";
 import type { ServerClass } from "../datatables/ServerClass.js";
+import { SPropFlags } from "../datatables/SPropFlags.js";
 import type { Vector3 } from "./Player.js";
 
 /** Source's MAX_COORD_INTEGER: the world spans [-16384, 16384) per axis. */
 export const MAX_COORD_INTEGER = 16384;
 
+const CELL_FLAGS = SPropFlags.CELL_COORD | SPropFlags.CELL_COORD_LP | SPropFlags.CELL_COORD_INT;
+
 /** Flat-prop indices needed to resolve an origin. `-1` = absent from the schema. */
 interface OriginLayout {
   readonly origin: number;
+  readonly isInCell: boolean;
   readonly cellBits: number;
   readonly cellX: number;
   readonly cellY: number;
@@ -69,7 +76,11 @@ function layoutFor(serverClass: ServerClass): OriginLayout {
           break;
       }
     }
-    layout = { origin, cellBits, cellX, cellY, cellZ };
+    const isInCell =
+      origin >= 0 &&
+      (props[origin]!.prop.flags & CELL_FLAGS) !== 0 &&
+      Math.min(cellBits, cellX, cellY, cellZ) >= 0;
+    layout = { origin, isInCell, cellBits, cellX, cellY, cellZ };
     layoutCache.set(serverClass, layout);
   }
   return layout;
@@ -83,7 +94,7 @@ export function coordFromCell(cell: number, cellWidth: number, offset: number): 
 /**
  * Read an entity's world-space origin. Returns `undefined` when the origin
  * (or, for cell-encoded classes, any of the cell props) has not been written
- * yet. ServerClasses without the cell props return `m_vecOrigin` unchanged.
+ * yet.
  */
 export function readEntityOrigin(entity: Entity): Vector3 | undefined {
   const layout = layoutFor(entity.serverClass);
@@ -93,7 +104,7 @@ export function readEntityOrigin(entity: Entity): Vector3 | undefined {
   if (offset === undefined || typeof offset !== "object" || !("x" in offset)) return undefined;
   const v = offset as { x: number; y: number; z?: number };
   const oz = v.z ?? 0;
-  if (layout.cellBits < 0 || layout.cellX < 0 || layout.cellY < 0 || layout.cellZ < 0) {
+  if (!layout.isInCell) {
     return { x: v.x, y: v.y, z: oz };
   }
   const bits = store.read(storageSlot, layout.cellBits);

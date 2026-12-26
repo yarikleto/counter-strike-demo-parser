@@ -32,6 +32,8 @@ const DEMO_MAGIC_PREFIX = "HL2DEMO";
 /** Fixed byte width of each string field in the header. */
 const HEADER_STRING_SIZE = 260;
 
+export const HEADER_SIZE = 8 + 2 * 4 + 4 * HEADER_STRING_SIZE + 4 * 4;
+
 export interface DemoHeader {
   /**
    * 8-byte magic identifier — always `"HL2DEMO\0"` on a valid Source demo.

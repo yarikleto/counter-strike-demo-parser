@@ -125,7 +125,8 @@ export class ByteReader {
 
   /** Throw if fewer than `n` bytes remain from the cursor position. */
   private ensureAvailable(n: number): void {
-    if (this.cursor + n > this.buffer.length) {
+    // A negative count comes from a corrupt length field.
+    if (n < 0 || this.cursor + n > this.buffer.length) {
       throw new RangeError(
         `ByteReader: cannot read ${n} bytes at offset ${this.cursor} ` +
           `(buffer length: ${this.buffer.length})`,

@@ -68,6 +68,7 @@
  * They can be added without breaking the API.
  */
 import type { Entity } from "../entities/Entity.js";
+import { propIndex } from "../entities/propIndex.js";
 
 /**
  * Frozen point-in-time view of the GameRules state. Returned by
@@ -78,7 +79,7 @@ export interface GameRulesSnapshot {
   readonly roundTime: number;
   /** `m_totalRoundsPlayed` — completed rounds in this match (0-based). */
   readonly totalRoundsPlayed: number;
-  /** `m_gamePhase` — Source's GamePhase enum (1=warmup, 2=first half, 3=halftime, 4=second half, 5=postgame). */
+  /** `m_gamePhase` — Source's GamePhase enum (0=warmup, 1=no halves, 2=first half, 3=second half, 4=halftime, 5=postgame). */
   readonly gamePhase: number;
   /** `m_nOvertimePlaying` — overtime period number (0 in regulation). */
   readonly overtimePlaying: number;
@@ -104,7 +105,7 @@ export interface GameRulesSnapshot {
   readonly roundWinReason: number;
   /**
    * `m_iBombSite` (DT_RetakeGameRules) — bomb site index in Retake mode.
-   * `0` outside Retake mode (the prop is unwritten on the wire).
+   * `0` outside Retake mode, and in demos older than that mode.
    */
   readonly bombSite: number;
 }
@@ -159,7 +160,7 @@ function readNumOr0(value: unknown): number {
 }
 
 export class GameRules {
-  private readonly entity: Entity;
+  readonly entity: Entity;
 
   // Cached flat-prop indices, resolved once in the constructor.
   // Order mirrors the test scaffold and the JSDoc table above.
@@ -201,11 +202,13 @@ export class GameRules {
     this.hasMatchStartedIdx = findIdx(entity, "m_bHasMatchStarted", "DT_CSGameRules");
     this.roundWinStatusIdx = findIdx(entity, "m_iRoundWinStatus", "DT_CSGameRules");
     this.roundWinReasonIdx = findIdx(entity, "m_eRoundWinReason", "DT_CSGameRules");
-    // m_iBombSite lives on DT_RetakeGameRules, the lone exception.
-    this.bombSiteIdx = findIdx(entity, "m_iBombSite", "DT_RetakeGameRules");
+    // m_iBombSite lives on DT_RetakeGameRules, which demos recorded before
+    // the Retakes mode (December 2020) do not have.
+    this.bombSiteIdx = propIndex(entity.serverClass, "DT_RetakeGameRules", "m_iBombSite");
   }
 
   private readNum(idx: number): number {
+    if (idx < 0) return 0;
     return readNumOr0(this.entity.store.read(this.entity.storageSlot, idx));
   }
 
@@ -219,7 +222,7 @@ export class GameRules {
     return this.readNum(this.totalRoundsPlayedIdx);
   }
 
-  /** Source's GamePhase enum (1=warmup, 2=first half, 3=halftime, 4=second half, 5=postgame). */
+  /** Source's GamePhase enum (0=warmup, 1=no halves, 2=first half, 3=second half, 4=halftime, 5=postgame). */
   get gamePhase(): number {
     return this.readNum(this.gamePhaseIdx);
   }

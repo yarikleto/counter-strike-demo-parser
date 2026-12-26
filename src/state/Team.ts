@@ -52,6 +52,7 @@
  * exists to prevent. They can be added later without breaking the API.
  */
 import type { Entity } from "../entities/Entity.js";
+import type { Player } from "./Player.js";
 
 /**
  * Frozen point-in-time view of a Team's networked state. Returned by
@@ -142,7 +143,8 @@ function readStringOrEmpty(value: unknown): string {
 }
 
 export class Team {
-  private readonly entity: Entity;
+  readonly entity: Entity;
+  private readonly playerBySlot: ((slot: number) => Player | undefined) | undefined;
 
   // Cached flat-prop indices, resolved once in the constructor.
   private readonly teamIdx: number;
@@ -165,8 +167,9 @@ export class Team {
    * the required props are absent from the entity's ServerClass — this is
    * the loud-failure mechanism for schema drift.
    */
-  constructor(entity: Entity) {
+  constructor(entity: Entity, playerBySlot?: (slot: number) => Player | undefined) {
     this.entity = entity;
+    this.playerBySlot = playerBySlot;
 
     this.teamIdx = findIdx(entity, "m_iTeamNum");
     this.surrenderedIdx = findIdx(entity, "m_bSurrendered");
@@ -279,6 +282,12 @@ export class Team {
       out[i] = typeof e === "number" ? e : 0;
     }
     return Object.freeze(out);
+  }
+
+  get members(): Player[] {
+    if (this.playerBySlot === undefined) return [];
+    const { playerBySlot } = this;
+    return this.playerSlots.map((slot) => playerBySlot(slot)).filter((p) => p !== undefined);
   }
 
   /**

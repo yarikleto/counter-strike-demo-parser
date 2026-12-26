@@ -56,6 +56,13 @@ describe("decodeGameEvent", () => {
       expect(decoded!.data).toEqual({ timelimit: 115, fraglimit: 0 });
     });
 
+    it("decodes wide strings", () => {
+      const table = tableWith({ eventId: 5, name: "x", keys: [{ name: "text", type: "wstring" }] });
+      const valWstring = new Uint8Array(Buffer.from("Привет", "utf16le"));
+      const msg = CSVCMsg_GameEvent.fromPartial({ eventid: 5, keys: [{ type: 8, valWstring }] });
+      expect(decodeGameEvent(msg, table)!.data).toEqual({ text: "Привет" });
+    });
+
     it("freezes the data record so consumers cannot mutate it", () => {
       const table = tableWith({
         eventId: 1,

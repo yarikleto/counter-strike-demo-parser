@@ -23,6 +23,7 @@ import type { Tier1EventMap, Tier2EventMap, Tier3EventMap } from "../../src/even
 import type { Entity } from "../../src/entities/Entity.js";
 import type { StringTable } from "../../src/stringtables/StringTable.js";
 import type { StringTableEntry } from "../../src/stringtables/StringTable.js";
+import type { StringTableChange } from "../../src/stringtables/StringTableParser.js";
 import type { RoundStateChange } from "../../src/state/RoundTracker.js";
 import type { EventDescriptorTable } from "../../src/events/EventDescriptorTable.js";
 import type { CSVCMsg_ServerInfo } from "../../src/proto/index.js";
@@ -70,7 +71,12 @@ const _t3StringTableCreated: Equals<
 > = true;
 const _t3StringTableUpdated: Equals<
   Tier3EventMap["stringTableUpdated"],
-  { name: string; changedEntries: StringTableEntry[] }
+  {
+    name: string;
+    table: StringTable;
+    changedEntries: StringTableEntry[];
+    changes: readonly StringTableChange[];
+  }
 > = true;
 const _t3EntityCreated: Equals<Tier3EventMap["entityCreated"], Entity> = true;
 const _t3EntityUpdated: Equals<Tier3EventMap["entityUpdated"], Entity> = true;

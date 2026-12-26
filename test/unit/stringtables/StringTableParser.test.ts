@@ -7,59 +7,13 @@
  * decoded entries and bit cursor.
  */
 import { describe, it, expect } from "vitest";
+import { BitWriter } from "../_helpers/BitWriter.js";
 import { BitReader } from "../../../src/reader/BitReader.js";
 import { StringTable } from "../../../src/stringtables/StringTable.js";
 import {
   bitsForMaxEntries,
   parseStringTableEntries,
 } from "../../../src/stringtables/StringTableParser.js";
-
-/**
- * Minimal bit-writer for tests — pushes bits LSB-first within each byte,
- * matching what BitReader expects to consume.
- */
-class BitWriter {
-  private bytes: number[] = [];
-  private bitCursor = 0;
-
-  writeBit(bit: 0 | 1): void {
-    this.writeBits(bit, 1);
-  }
-
-  writeBits(value: number, n: number): void {
-    if (n === 0) return;
-    let remaining = n;
-    let v = value >>> 0;
-    while (remaining > 0) {
-      const byteIndex = this.bitCursor >>> 3;
-      const bitIndex = this.bitCursor & 7;
-      const bitsAvailable = 8 - bitIndex;
-      const take = Math.min(bitsAvailable, remaining);
-      while (this.bytes.length <= byteIndex) this.bytes.push(0);
-      const mask = (1 << take) - 1;
-      const chunk = v & mask;
-      this.bytes[byteIndex] |= chunk << bitIndex;
-      v >>>= take;
-      this.bitCursor += take;
-      remaining -= take;
-    }
-  }
-
-  writeNullTerminatedString(s: string): void {
-    for (let i = 0; i < s.length; i++) {
-      this.writeBits(s.charCodeAt(i), 8);
-    }
-    this.writeBits(0, 8);
-  }
-
-  writeBytes(bytes: Uint8Array): void {
-    for (const b of bytes) this.writeBits(b, 8);
-  }
-
-  toUint8Array(): Uint8Array {
-    return new Uint8Array(this.bytes);
-  }
-}
 
 function makeTable(
   opts: Partial<{
@@ -275,8 +229,7 @@ describe("parseStringTableEntries — string carry-over on update", () => {
     writer1.writeBit(0); // no userdata
     const reader1 = new BitReader(writer1.toUint8Array());
     const table = makeTable({ maxEntries: 64 });
-    const history: string[] = [];
-    parseStringTableEntries(reader1, table, 1, history);
+    parseStringTableEntries(reader1, table, 1);
 
     // Update: hit the same index without sending a string, but with new
     // userdata.
@@ -288,41 +241,59 @@ describe("parseStringTableEntries — string carry-over on update", () => {
     writer2.writeBits(2, 14);
     writer2.writeBytes(new Uint8Array([0xaa, 0xbb]));
     const reader2 = new BitReader(writer2.toUint8Array());
-    parseStringTableEntries(reader2, table, 1, history);
+    parseStringTableEntries(reader2, table, 1);
 
     const entry = table.getByIndex(0);
     expect(entry?.key).toBe("original");
     expect(entry?.userData).toEqual(new Uint8Array([0xaa, 0xbb]));
   });
 
-  it("threads the history ring across two parser invocations", () => {
-    // Models the CreateStringTable -> UpdateStringTable hand-off where the
-    // second call's history-prefix references must resolve against entries
-    // pushed during the first call.
-    const w1 = new BitWriter();
-    w1.writeBit(0); // absolute index
-    w1.writeBits(0, 6);
-    w1.writeBit(1); // has-string
-    w1.writeBit(0); // direct
-    w1.writeNullTerminatedString("model_player_terror");
-    w1.writeBit(0); // no userdata
-    const r1 = new BitReader(w1.toUint8Array());
+  it("starts every message with an empty history", () => {
+    const first = new BitWriter();
+    first.writeBit(1); // next index
+    first.writeBit(1); // has-string
+    first.writeBit(0); // direct
+    first.writeNullTerminatedString("model_player_terror");
+    first.writeBit(0); // no userdata
     const table = makeTable({ maxEntries: 64 });
-    const history: string[] = [];
-    parseStringTableEntries(r1, table, 1, history);
+    parseStringTableEntries(new BitReader(first.toUint8Array()), table, 1);
 
-    const w2 = new BitWriter();
-    w2.writeBit(0); // absolute index
-    w2.writeBits(1, 6);
-    w2.writeBit(1); // has-string
-    w2.writeBit(1); // history mode
-    w2.writeBits(0, 5); // historyIndex 0 -> "model_player_terror"
-    w2.writeBits(13, 5); // bytesToCopy = 13 -> "model_player_"
-    w2.writeNullTerminatedString("ct");
-    w2.writeBit(0); // no userdata
-    const r2 = new BitReader(w2.toUint8Array());
-    parseStringTableEntries(r2, table, 1, history);
+    const second = new BitWriter();
+    for (const [historyIndex, copied, suffix] of [
+      [0, 0, "models/a.mdl"],
+      [0, 7, "b.mdl"],
+    ] as const) {
+      second.writeBit(1); // next index
+      second.writeBit(1); // has-string
+      second.writeBit(1); // history mode
+      second.writeBits(historyIndex, 5);
+      second.writeBits(copied, 5);
+      second.writeNullTerminatedString(suffix);
+      second.writeBit(0); // no userdata
+    }
+    parseStringTableEntries(new BitReader(second.toUint8Array()), table, 2);
+    // The copy is of this message's first string, not of the earlier one's.
+    expect(table.getByIndex(1)?.key).toBe("models/b.mdl");
+  });
 
-    expect(table.getByIndex(1)?.key).toBe("model_player_ct");
+  it("keeps the user data of an entry that comes without any", () => {
+    const table = makeTable({ maxEntries: 64 });
+    table.setEntry(3, "a", Uint8Array.of(1, 2));
+    const writer = new BitWriter();
+    for (const bytes of [undefined, Uint8Array.of(9)]) {
+      writer.writeBit(0); // absolute index
+      writer.writeBits(3, 6);
+      writer.writeBit(0); // no string
+      writer.writeBit(bytes === undefined ? 0 : 1);
+      if (bytes !== undefined) {
+        writer.writeBits(bytes.length, 14);
+        writer.writeBytes(bytes);
+      }
+    }
+    const { changes } = parseStringTableEntries(new BitReader(writer.toUint8Array()), table, 2);
+    expect(changes).toEqual([
+      { index: 3, key: "a", userData: Uint8Array.of(1, 2), oldUserData: Uint8Array.of(1, 2) },
+      { index: 3, key: "a", userData: Uint8Array.of(9), oldUserData: Uint8Array.of(1, 2) },
+    ]);
   });
 });
