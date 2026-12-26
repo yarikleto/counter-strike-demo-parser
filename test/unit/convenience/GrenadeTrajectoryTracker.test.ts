@@ -28,6 +28,7 @@
 import { describe, it, expect } from "vitest";
 import { EventEmitter } from "node:events";
 import { GrenadeTrajectoryTracker } from "../../../src/convenience/GrenadeTrajectoryTracker.js";
+import { SPropFlags } from "../../../src/datatables/SPropFlags.js";
 import type { Player } from "../../../src/state/Player.js";
 import type { Entity } from "../../../src/entities/Entity.js";
 import type { DemoParser } from "../../../src/DemoParser.js";
@@ -51,7 +52,10 @@ function makeServerClass(className: string, varNames: string[]): ServerClass {
   const flattenedProps: FlattenedSendProp[] = varNames.map(
     (name) =>
       ({
-        prop: { varName: name } as FlattenedSendProp["prop"],
+        prop: {
+          varName: name,
+          flags: name === "m_vecOrigin" ? SPropFlags.CELL_COORD : 0,
+        } as FlattenedSendProp["prop"],
         sourceTableName: "DT_Test",
       }) as unknown as FlattenedSendProp,
   );

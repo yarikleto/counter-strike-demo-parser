@@ -91,6 +91,8 @@ function decodeKeyValue(
       }
       return big.toString();
     }
+    case "wstring":
+      return new TextDecoder("utf-16le").decode(cell.valWstring ?? new Uint8Array());
   }
 }
 

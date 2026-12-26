@@ -42,7 +42,29 @@
  * dotted path. The bare name is what the runtime schema actually carries.
  */
 import { weaponNameForItemDefIndex } from "../enums/ItemDefinition.js";
+import { itemInfo } from "../enums/ItemInfo.js";
 import type { Entity } from "../entities/Entity.js";
+import type { Player } from "./Player.js";
+
+const QUALITIES = [
+  "normal",
+  "genuine",
+  "vintage",
+  "unusual",
+  "unique",
+  "community",
+  "developer",
+  "selfmade",
+  "customized",
+  "strange",
+  "completed",
+  "haunted",
+  "tournament",
+  "favored",
+] as const;
+
+/** `"strange"` is StatTrak, `"tournament"` is Souvenir, `"unusual"` is a knife's star. */
+export type ItemQuality = (typeof QUALITIES)[number];
 
 /**
  * Frozen, point-in-time view of the weapon's networked state. Use when the
@@ -82,7 +104,10 @@ export class Weapon {
   private readonly reserveAmmoIdx: number;
   private readonly itemDefIndexIdx: number;
 
-  constructor(entity: Entity) {
+  constructor(
+    entity: Entity,
+    private readonly playerByHandle?: (handle: number) => Player | undefined,
+  ) {
     this.entity = entity;
 
     const findIdx = (name: string): number => {
@@ -130,6 +155,40 @@ export class Weapon {
    */
   get name(): string | undefined {
     return weaponNameForItemDefIndex(this.itemDefIndex);
+  }
+
+  get displayName(): string | undefined {
+    return itemInfo(this.itemDefIndex)?.displayName;
+  }
+
+  get itemClassName(): string | undefined {
+    return itemInfo(this.itemDefIndex)?.className;
+  }
+
+  get quality(): ItemQuality | undefined {
+    const quality = this.entity.get("DT_ScriptCreatedItem", "m_iEntityQuality");
+    return typeof quality === "number" ? QUALITIES[quality] : undefined;
+  }
+
+  get owner(): Player | undefined {
+    return this.playerByHandle?.(this.ownerHandle);
+  }
+
+  get previousOwner(): Player | undefined {
+    const handle = this.entity.get("DT_WeaponCSBase", "m_hPrevOwner");
+    return typeof handle === "number" ? this.playerByHandle?.(handle) : undefined;
+  }
+
+  /**
+   * How much ammunition of the weapon's type the owner has: the number of
+   * grenades of this kind. Guns keep theirs in {@link reserveAmmo} and have 0
+   * here. `undefined` without an owner or for weapons that use none.
+   */
+  get ownerAmmo(): number | undefined {
+    const ammoType = this.entity.get("DT_LocalWeaponData", "m_iPrimaryAmmoType");
+    if (typeof ammoType !== "number" || ammoType < 0) return undefined;
+    const ammo = this.owner?.entity.get("m_iAmmo", String(ammoType).padStart(3, "0"));
+    return typeof ammo === "number" ? ammo : undefined;
   }
 
   /** Primary magazine count (current rounds loaded). */

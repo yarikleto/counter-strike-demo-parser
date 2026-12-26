@@ -12,14 +12,22 @@ import {
   MAX_COORD_INTEGER,
 } from "../../../src/state/EntityOrigin.js";
 import type { Entity } from "../../../src/entities/Entity.js";
+import { SPropFlags } from "../../../src/datatables/SPropFlags.js";
 import type { ServerClass, FlattenedSendProp } from "../../../src/datatables/ServerClass.js";
 
-function fakeEntity(props: Record<string, unknown>): Entity {
+function fakeEntity(
+  props: Record<string, unknown>,
+  originFlags: number = SPropFlags.CELL_COORD,
+): Entity {
   const names = Object.keys(props);
   const serverClass = {
     className: "CSmokeGrenadeProjectile",
     flattenedProps: names.map(
-      (varName) => ({ prop: { varName }, sourceTableName: "DT_BaseEntity" }) as unknown,
+      (varName) =>
+        ({
+          prop: { varName, flags: varName === "m_vecOrigin" ? originFlags : 0 },
+          sourceTableName: "DT_BaseEntity",
+        }) as unknown,
     ) as FlattenedSendProp[],
   } as unknown as ServerClass;
   return {
@@ -70,8 +78,23 @@ describe("readEntityOrigin", () => {
     expect(readEntityOrigin(e)).toBeUndefined();
   });
 
+  it("returns an m_vecOrigin in world coordinates unchanged, despite cell props", () => {
+    // CFuncRotating of de_inferno: DT_FuncRotating has its own m_vecOrigin.
+    const e = fakeEntity(
+      {
+        m_cellbits: 5,
+        m_cellX: 454,
+        m_cellY: 507,
+        m_cellZ: 510,
+        m_vecOrigin: { x: -1850, y: -134, z: -46 },
+      },
+      SPropFlags.NOSCALE,
+    );
+    expect(readEntityOrigin(e)).toEqual({ x: -1850, y: -134, z: -46 });
+  });
+
   it("returns m_vecOrigin unchanged for classes without cell props", () => {
-    const e = fakeEntity({ m_vecOrigin: { x: -2426, y: -1400, z: 12 } });
+    const e = fakeEntity({ m_vecOrigin: { x: -2426, y: -1400, z: 12 } }, SPropFlags.COORD);
     expect(readEntityOrigin(e)).toEqual({ x: -2426, y: -1400, z: 12 });
   });
 

@@ -20,11 +20,13 @@
  *     `varName`; collisions across tables (rare but legal) resolve to the
  *     first match by flat-prop index.
  */
-import { hasTable, propIndex } from "./propIndex.js";
+import { hasTable, propIndex, propsOfTable } from "./propIndex.js";
 import type { ServerClass } from "../datatables/ServerClass.js";
 import type { PropertyValue } from "../properties/Property.js";
 import type { EntityStore } from "./EntityStore.js";
 import { StaleEntityError } from "./errors.js";
+
+const MAX_EDICT_BITS = 11;
 
 /**
  * A consumer-visible entity. Identity (`id`, `serverClass`, `serialNumber`,
@@ -117,6 +119,18 @@ export class Entity {
     this.assertFresh();
     const idx = propIndex(this.serverClass, table, name, tableIndex);
     return idx < 0 ? undefined : this.store.read(this.storageSlot, idx);
+  }
+
+  getArray(table: string): (PropertyValue | undefined)[] {
+    this.assertFresh();
+    return propsOfTable(this.serverClass, table)
+      .filter(([name]) => /^\d+$/.test(name))
+      .sort(([a], [b]) => Number(a) - Number(b))
+      .map(([, index]) => this.store.read(this.storageSlot, index));
+  }
+
+  get handle(): number {
+    return ((this.serialNumber << MAX_EDICT_BITS) | this.id) >>> 0;
   }
 
   /** Whether the entity's class includes the given SendTable (inherited ones too). */

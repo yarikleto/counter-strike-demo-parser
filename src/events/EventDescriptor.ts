@@ -17,7 +17,9 @@
  *   4 = short   (signed 16-bit, exposed as TS `number`)
  *   5 = byte    (unsigned 8-bit, exposed as TS `number`)
  *   6 = bool    (1 byte, exposed as TS `boolean`)
- *   7 = uint64  (unsigned 64-bit, exposed as TS `bigint`)
+ *   7 = uint64  (unsigned 64-bit, exposed as TS `number`, or as a decimal
+ *                `string` when a number cannot hold it exactly)
+ *   8 = wstring (UTF-16LE, exposed as TS `string`)
  *
  * We surface them as a string union rather than the raw int enum so that
  * downstream consumers (the GameEvent decoder, the Tier-2 catch-all event in
@@ -26,7 +28,15 @@
  */
 
 /** Wire-level value type of a single game-event key. */
-export type EventKeyType = "string" | "float" | "long" | "short" | "byte" | "bool" | "uint64";
+export type EventKeyType =
+  | "string"
+  | "float"
+  | "long"
+  | "short"
+  | "byte"
+  | "bool"
+  | "uint64"
+  | "wstring";
 
 /** One named key inside an {@link EventDescriptor}. */
 export interface EventKeyDescriptor {
@@ -55,7 +65,7 @@ export interface EventDescriptor {
 /**
  * Map a numeric Source event-key type code to its TS-friendly label.
  *
- * Returns `undefined` when the code is outside the documented 1..7 range —
+ * Returns `undefined` when the code is outside the documented 1..8 range —
  * callers should treat this as a "skip / log" condition rather than abort the
  * parse, since forward-compat servers could in principle ship a new code.
  */
@@ -75,6 +85,8 @@ export function eventKeyTypeFromWire(code: number): EventKeyType | undefined {
       return "bool";
     case 7:
       return "uint64";
+    case 8:
+      return "wstring";
     default:
       return undefined;
   }

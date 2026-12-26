@@ -67,15 +67,13 @@ function wrapSayText2(body: {
   params?: string[];
   textallchat?: boolean;
 }): CSVCMsg_UserMessage {
-  const inner = CCSUsrMsg_SayText2.encode(
-    CCSUsrMsg_SayText2.fromPartial({
-      entIdx: body.entIdx ?? 0,
-      chat: body.chat ?? false,
-      msgName: body.msgName ?? "",
-      params: body.params ?? [],
-      textallchat: body.textallchat ?? false,
-    }),
-  ).finish();
+  const inner = CCSUsrMsg_SayText2.encode({
+    entIdx: body.entIdx ?? 0,
+    chat: body.chat ?? false,
+    msgName: body.msgName ?? "",
+    params: body.params ?? [],
+    textallchat: body.textallchat ?? false,
+  }).finish();
   return CSVCMsg_UserMessage.fromPartial({
     msgType: ECstrike15UserMessages.CS_UM_SayText2,
     msgData: inner,
@@ -88,14 +86,12 @@ function wrapSayText(body: {
   chat?: boolean;
   textallchat?: boolean;
 }): CSVCMsg_UserMessage {
-  const inner = CCSUsrMsg_SayText.encode(
-    CCSUsrMsg_SayText.fromPartial({
-      entIdx: body.entIdx ?? 0,
-      text: body.text ?? "",
-      chat: body.chat ?? false,
-      textallchat: body.textallchat ?? false,
-    }),
-  ).finish();
+  const inner = CCSUsrMsg_SayText.encode({
+    entIdx: body.entIdx ?? 0,
+    text: body.text ?? "",
+    chat: body.chat ?? false,
+    textallchat: body.textallchat ?? false,
+  }).finish();
   return CSVCMsg_UserMessage.fromPartial({
     msgType: ECstrike15UserMessages.CS_UM_SayText,
     msgData: inner,
@@ -103,12 +99,10 @@ function wrapSayText(body: {
 }
 
 function wrapTextMsg(body: { msgDst?: number; params?: string[] }): CSVCMsg_UserMessage {
-  const inner = CCSUsrMsg_TextMsg.encode(
-    CCSUsrMsg_TextMsg.fromPartial({
-      msgDst: body.msgDst ?? 0,
-      params: body.params ?? [],
-    }),
-  ).finish();
+  const inner = CCSUsrMsg_TextMsg.encode({
+    msgDst: body.msgDst ?? 0,
+    params: body.params ?? [],
+  }).finish();
   return CSVCMsg_UserMessage.fromPartial({
     msgType: ECstrike15UserMessages.CS_UM_TextMsg,
     msgData: inner,
@@ -128,6 +122,10 @@ describe("decodeChatMessage", () => {
           name: "Brian",
           xuid: "0",
           isFakePlayer: true,
+          isHltv: false,
+          guid: "BOT",
+          friendsId: 0,
+          friendsName: "",
           entitySlot: 0,
         }),
         players: [fakePlayer],

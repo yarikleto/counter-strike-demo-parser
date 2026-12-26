@@ -28,6 +28,9 @@ included), ESM-first with CJS dual export, no native dependencies.
 - Everything a 3D replay needs while streaming: any networked property,
   animation layers, bullets, blood, decals, sounds, console variables and raw
   user messages.
+- Covers what [`demofile`](https://github.com/saul/demofile) 2.10.0 does,
+  checked by tests that run both on the same demos: demos recorded by a player,
+  encrypted matchmaking chat, live GOTV broadcasts, crosshair codes.
 - Opt-in voice: every player's voice packets with speaker, timing and the
   raw CELT frames, ready for a decoder.
 - Progress reporting and cancellation (`onProgress`, `AbortSignal`).
@@ -382,6 +385,33 @@ parser.on("frameEnd", (tick) => {
 parser.parseAll(); // or: await parser.parseAllAsync({ onProgress, signal })
 ```
 
+`parser.cancel()` stops a running parse after the current frame. To parse a
+demo while it downloads, without holding all of it in memory, or to follow a
+live GOTV broadcast, create the parser without input:
+
+```typescript
+import { DemoParser } from "counter-strike-demo-parser";
+
+const response = await fetch("https://example.com/match.dem");
+await new DemoParser().parseStream(response.body!); // or any AsyncIterable<Uint8Array>
+
+await new DemoParser().parseBroadcast("https://example.com/gotv/token"); // as for `playcast`
+```
+
+`parseBroadcast` ends with the broadcast, or when no new fragment appeared for
+`timeoutMs` (default 60 000).
+
+Chat in official matchmaking demos is encrypted. The key is in the
+`match730_*.dem.info` file next to the demo; set it before parsing:
+
+```typescript
+import { readFileSync } from "node:fs";
+import { DemoParser, extractPublicEncryptionKey } from "counter-strike-demo-parser";
+
+const parser = DemoParser.fromFile("match730_1.dem");
+parser.setEncryptionKey(extractPublicEncryptionKey(readFileSync("match730_1.dem.info")));
+```
+
 `parser.on(name, ...)` is fully type-inferred via the three-tier
 `ParserEventMap`: enriched events resolve to typed payloads (`PlayerDeathEvent`,
 `BombPlantedEvent`, etc.); raw game events fall back to the catch-all
@@ -396,13 +426,22 @@ These events have no equivalent among the game events:
 
 | Event | Payload |
 |---|---|
+| `parseStart` | The demo header, before anything else. |
+| `parseEnd` | `{ incomplete, cancelled, error }`. `incomplete`: the demo stops without its end marker. |
+| `dataTablesReady` | `{ serverClasses }`: the schema is known, no entity exists yet. |
+| `tickStart` | The tick, before its first frame. |
 | `tickEnd` | The tick. Once per tick, after everything in it was applied. |
-| `itemPurchased` | `{ tick, player, item, itemDefIndex }`: one per item bought, with names like `ak47`, `vesthelm` or `defuser`. Read from networked counters, because GOTV demos lack the `item_purchase` game event. |
+| `itemPurchased` | `{ tick, player, item, itemDefIndex }`: one per item bought, with names like `ak47`, `vesthelm` or `defuser`. Read from networked counters, because GOTV demos lack the `item_purchase` game event; demos recorded by a player have it, and use it. |
+| `entityPropsChanged` | `{ tick, entity, changes }`: every changed property with its old and new value. Not for new entities: those have `entityCreated`. |
+| `molotovDetonated` | A molotov or incendiary grenade broke. Derived from its sound, because GOTV demos lack `molotov_detonate`. |
 | `tempEntity` | `{ tick, entity }`: fired bullets (`CTEFireBullets`), blood and impacts (`CTEEffectDispatch`), decals and other one-shot effects. |
 | `sound` | `{ tick, file, scriptHash, entityId, position, volume, pitch, soundLevel, channel, flags }`. Test `flags` with `SoundFlags`: a set flag stops or changes a playing sound. |
 | `conVarChanged` | `{ tick, name, value, oldValue }`. The current values are in `parser.conVars`. |
 | `serverTick` | `{ tick, serverTick }`: the server's own clock next to the demo's. |
-| `userMessage` | `{ tick, id, name, data }`: every user message, undecoded. `data` is a view into the parser's buffer. |
+| `userMessage` | `{ tick, id, name, message, data }`: every user message, decoded; narrow `message` by `name`. `data` is a view into the parser's buffer. |
+| `netMessage` | `{ tick, name, message }`: every network message, decoded, e.g. `svc_FixAngle`. |
+| `userCommand` | Mouse and keyboard of the recording player, decoded in `command`. |
+| `baselineUpdated` | `{ serverClass, values }`: what new entities of a class start with. |
 
 Temporary entities and sounds are decoded only when something listens for
 them.
@@ -412,7 +451,11 @@ them.
 Besides position, view angle, health, armor and money, a `Player` has
 `velocity`, `placeName`, `flags`, `isOnGround`, `isDucking`, `duckAmount`,
 `viewOffsetZ`, `isScoped`, `isSpotted`, `isDefusing`, `flashDuration`,
-`equipmentValue`, `userId`, `isBot`, `activeWeapon` and `weapons`. A value the
+`equipmentValue`, `userId`, `isBot`, `activeWeapon` and `weapons`; the
+scoreboard (`kills`, `deaths`, `assists`, `score`, `mvps`, `ping`, `clanTag`)
+and `matchStats` of every round; `spotters`, `spottedPlayers`,
+`isFriendly(other)`, `isInBombZone`, `isInBuyZone`, `hasC4`,
+`cashSpentThisRound`, `crosshairInfo` and more. A value the
 demo does not network is `undefined`. `weapon.name` is the name game events
 use, without `weapon_` (every knife is `knife`; `itemDefIndex` tells them
 apart).
@@ -444,7 +487,11 @@ console.log(parser.tickRate, parser.conVars.get("mp_maxrounds"));
 ```
 
 `parser.entityByHandle(handle)` follows networked handles such as
-`m_hOwnerEntity`.
+`m_hOwnerEntity`; `entityOwner()`, `entityMoveParent()`, `entityModel()` and
+`projectileType()` read the usual ones. `parser.resolveGameEvent(event)` gives
+the players, entity, item and finish that a raw game event names by id.
+`playerBySlot()`, `playerByAccountId()` and `playerBySteamId64()` find players.
+`itemInfo(itemDefIndex)` and `paintKit(index)` have the names shown in the game.
 
 Standalone streaming helpers: `DamageMatrix`, `EconomyTracker` and
 `GrenadeTrajectoryTracker`. Attach one to a parser before `parseAll()`.
@@ -529,6 +576,7 @@ npm run build              # tsup -> dist/ (Node + browser builds, CJS + ESM + t
 npm run test:dist          # build, then load and run every published entry point
 npm run test:browser       # build, then parse a demo in a Web Worker in Chrome
 npm run bench              # benchmark harness, JSON output to bench/
+DEMOFILE_DEMOS=<dir> npm run test:integration  # also compare with demofile on every .dem in <dir>
 npm run goldens:update     # regenerate test/golden/*.json snapshots
 npm run cross-validate     # diff against demoinfocs-golang (Go required)
 npm run validate:corpus -- <dir>  # sanity report for every .dem / .dem.gz in <dir>

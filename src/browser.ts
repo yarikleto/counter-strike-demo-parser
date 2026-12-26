@@ -15,7 +15,13 @@
  * ```
  */
 export { DemoParser } from "./DemoParser.js";
-export type { ParseProgress, ParseProgressOptions } from "./DemoParser.js";
+export type {
+  DemoStream,
+  ParseProgress,
+  ParseProgressOptions,
+  ParseStreamOptions,
+} from "./DemoParser.js";
+export type { BroadcastOptions } from "./convenience/gotvBroadcast.js";
 export { parseDemo } from "./parseDemo.js";
 export { ByteReader } from "./reader/ByteReader.js";
 export { parseHeader } from "./frame/header.js";
@@ -26,6 +32,11 @@ export { iterateFrames } from "./frame/FrameParser.js";
 export type { Frame, FrameHeader } from "./frame/FrameParser.js";
 export { MessageDispatcher, iterateRawMessages } from "./packet/MessageDispatch.js";
 export type { MessageHandlers, RawPacketMessage } from "./packet/MessageDispatch.js";
+export { decodeNetMessage, netMessageName } from "./packet/NetMessages.js";
+export type { NetMessage, NetMessageMap, NetMessageName } from "./packet/NetMessages.js";
+export { UserCommandButtons, decodeUserCommand } from "./packet/UserCommandDecoder.js";
+export type { UserCommand } from "./packet/UserCommandDecoder.js";
+export { encodeEncryptionKey, extractPublicEncryptionKey } from "./crypto/encryptedMessages.js";
 export type { CSVCMsg_ServerInfo, CNETMsg_Tick } from "./proto/index.js";
 export type {
   SendTable,
@@ -44,6 +55,7 @@ export type {
   StringTableEntry,
   StringTableOptions,
   ParseStringTableResult,
+  StringTableChange,
 } from "./stringtables/index.js";
 export { PrecacheTable } from "./stringtables/precache.js";
 export { parseStringTableSnapshot } from "./stringtables/SnapshotParser.js";
@@ -67,12 +79,29 @@ export {
   isValidHandle,
   resolveHandle,
 } from "./state/index.js";
+export type { EntityPropChange } from "./entities/EntityChange.js";
 export { SteamId, SteamIdParseError } from "./utils/SteamId.js";
+export { decodeShareCode } from "./utils/ShareCode.js";
+export { CrosshairColor, CrosshairStyle, decodeCrosshairCode } from "./utils/Crosshair.js";
+export type { CrosshairInfo } from "./utils/Crosshair.js";
+export { parseBinaryKeyValues } from "./utils/KeyValues.js";
+export type { KeyValue, KeyValues, KeyValuesColor } from "./utils/KeyValues.js";
+export { itemInfo } from "./enums/ItemInfo.js";
+export type { ItemInfo } from "./enums/ItemInfo.js";
+export { paintKit } from "./enums/PaintKit.js";
+export type { PaintKit } from "./enums/PaintKit.js";
+export { LifeState } from "./state/LifeState.js";
+export type { PlayerContext, PlayerRoundStats } from "./state/Player.js";
+export type { ItemQuality } from "./state/Weapon.js";
+export type { GameEventReferences } from "./state/GameEventReferences.js";
+export type { ProjectileType } from "./state/Projectile.js";
 export { SoundFlags } from "./packet/SoundsDecoder.js";
 export type { SoundData } from "./packet/SoundsDecoder.js";
 export type { ItemPurchasedEvent, TypedServerInfo } from "./state/index.js";
 export {
+  GameRules,
   Player,
+  Team,
   Weapon,
   PlayerResource,
   MAX_PLAYER_SLOTS,
@@ -174,7 +203,7 @@ export type {
   MatchEndConditionsEvent,
   BotTakeoverEvent,
 } from "./events/index.js";
-export { HitGroup, RoundEndReason } from "./enums/index.js";
+export { HitGroup, RoundEndReason, TeamSide } from "./enums/index.js";
 
 // Convenience async API (ADR-009): plain-data results.
 export type { DemoResult, ParseOptions } from "./convenience/DemoResult.js";
@@ -208,6 +237,8 @@ export { VoiceFlags, VoiceFormat, voiceBuffers, voiceFrame } from "./convenience
 export type { PlayerVoice } from "./convenience/VoiceRecorder.js";
 export { itemDefIndexForWeaponName, weaponNameForItemDefIndex } from "./enums/ItemDefinition.js";
 export { userMessageName } from "./enums/UserMessageName.js";
+export { USER_MESSAGE_NAMES, decodeUserMessage } from "./events/UserMessages.js";
+export type { UserMessage, UserMessageMap, UserMessageName } from "./events/UserMessages.js";
 export { MAX_COORD_INTEGER, readEntityOrigin } from "./state/EntityOrigin.js";
 
 // Streaming helpers (live `Player` references; use while parsing).

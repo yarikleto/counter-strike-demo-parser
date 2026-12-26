@@ -109,6 +109,28 @@ export function parseDataTables(data: Uint8Array): DataTablesParseResult {
 }
 
 /**
+ * Length in bytes of the datatables at the start of `data`. GOTV broadcasts
+ * send them without a length; demo files have one.
+ */
+export function dataTablesLength(data: Uint8Array): number {
+  const reader = new ByteReader(data);
+  for (let isEnd = false; !isEnd; ) {
+    const commandId = reader.readVarInt32();
+    if (commandId !== SVCMessages.svc_SendTable) {
+      throw new Error(`dataTablesLength: expected svc_SendTable, got commandId ${commandId}`);
+    }
+    isEnd = CSVCMsg_SendTable.decode(reader.readBytes(reader.readVarInt32())).isEnd === true;
+  }
+  const numClasses = readInt16LE(reader);
+  for (let i = 0; i < numClasses; i++) {
+    readInt16LE(reader);
+    readCString(reader);
+    readCString(reader);
+  }
+  return reader.position;
+}
+
+/**
  * Read the class-info section: int16 count followed by `count` records
  * of (int16 classId, cstring className, cstring dataTableName).
  */

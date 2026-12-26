@@ -29,6 +29,7 @@
  *     every read.
  */
 import type { Entity } from "../entities/Entity.js";
+import type { PropertyValue } from "../properties/Property.js";
 
 /** CS:GO supports up to 64 player slots; PlayerResource arrays are sized to match. */
 export const MAX_PLAYER_SLOTS = 64;
@@ -46,7 +47,7 @@ export interface PlayerResourceSnapshot {
 }
 
 export class PlayerResource {
-  private readonly entity: Entity;
+  readonly entity: Entity;
 
   // Cached per-slot prop indices: e.g. killsIdx[5] = flatPropIdx for "m_iKills.005".
   private readonly killsIdx: readonly number[];
@@ -108,6 +109,15 @@ export class PlayerResource {
     this.pingsIdx = resolveSlots("m_iPing");
   }
 
+  get(table: string, slot: number): PropertyValue | undefined {
+    return this.entity.get(table, String(slot).padStart(3, "0"));
+  }
+
+  get bombCarrierSlot(): number | undefined {
+    const slot = this.entity.get("DT_CSPlayerResource", "m_iPlayerC4");
+    return typeof slot === "number" && slot > 0 ? slot : undefined;
+  }
+
   private readSlot(idxArray: readonly number[], slot: number): number {
     if (slot < 0 || slot >= MAX_PLAYER_SLOTS) return 0;
     const v = this.entity.store.read(this.entity.storageSlot, idxArray[slot]!);
@@ -119,8 +129,8 @@ export class PlayerResource {
    * reflects the latest tick. Out-of-range slot returns `0` (not throw)
    * so callers can iterate `0..MAX_PLAYER_SLOTS-1` without bounds checks.
    *
-   * @param slot - 0-based player slot (matches the `userinfo` table index;
-   *   on CSGO this is `Player.slot - 1`).
+   * @param slot - the player's `Player.slot`, i.e. their entity id (1..64).
+   *   Index 0 is unused; the `userinfo` table, in contrast, is 0-based.
    */
   killsForSlot(slot: number): number {
     return this.readSlot(this.killsIdx, slot);

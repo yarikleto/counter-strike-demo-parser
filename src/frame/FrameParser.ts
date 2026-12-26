@@ -15,6 +15,7 @@
  * if needed.
  */
 import type { ByteReader } from "../reader/ByteReader.js";
+import { dataTablesLength } from "../datatables/DataTablesParser.js";
 import { DemoCommands } from "./DemoCommands.js";
 import type { DemoCommand } from "./DemoCommands.js";
 
@@ -88,7 +89,7 @@ export function* iterateFrames(reader: ByteReader): Generator<Frame> {
  * Read a single frame from the reader. Returns null when dem_stop is
  * encountered (parsing should end).
  */
-function readFrame(reader: ByteReader): Frame | null {
+export function readFrame(reader: ByteReader): Frame | null {
   const command = reader.readUInt8() as DemoCommand;
   const tick = reader.readInt32();
   const playerSlot = reader.readUInt8();
@@ -239,4 +240,39 @@ function readPacketFrame(
     userCmdData: undefined,
     customData: undefined,
   };
+}
+
+/**
+ * Read one frame of a GOTV broadcast fragment. It differs from a frame of a
+ * demo file in two ways: packets lack the command info and sequence numbers,
+ * and the datatables lack their length.
+ */
+export function readBroadcastFrame(reader: ByteReader): Frame | null {
+  const start = reader.position;
+  const command = reader.readUInt8() as DemoCommand;
+  const tick = reader.readInt32();
+  const playerSlot = reader.readUInt8();
+  const empty: Frame = {
+    command,
+    tick,
+    playerSlot,
+    packetData: undefined,
+    dataTablesData: undefined,
+    consoleCmdData: undefined,
+    stringTablesData: undefined,
+    userCmdData: undefined,
+    customData: undefined,
+  };
+  if (command === DemoCommands.DEM_SIGNON || command === DemoCommands.DEM_PACKET) {
+    return { ...empty, packetData: reader.readBytes(reader.readInt32()) };
+  }
+  if (command === DemoCommands.DEM_DATATABLES) {
+    const bodyStart = reader.position;
+    const rest = reader.readBytes(reader.length - bodyStart);
+    const dataTablesData = rest.subarray(0, dataTablesLength(rest));
+    reader.position = bodyStart + dataTablesData.length;
+    return { ...empty, dataTablesData };
+  }
+  reader.position = start;
+  return readFrame(reader);
 }

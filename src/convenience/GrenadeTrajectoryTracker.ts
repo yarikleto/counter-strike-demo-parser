@@ -220,6 +220,12 @@ export class GrenadeTrajectoryTracker {
     parser.on("entityUpdated", (e) => this.onEntityUpdated(e));
     parser.on("entityDeleted", (e) => this.onEntityDeleted(e));
     parser.on("gameEvent", (e) => this.onGameEvent(e));
+    parser.on("molotovDetonated", ({ projectile, position }) => {
+      const record = this.tracked.get(projectile.id);
+      if (record === undefined) return;
+      record.detonationPosition = position;
+      record.detonationTick = parser.currentTick;
+    });
   }
 
   /**

@@ -40,9 +40,7 @@ export class DemoParser extends CoreDemoParser {
    * Chunks are collected via `for await` and concatenated once. Stream
    * errors reject the returned promise.
    *
-   * Trade-off: the entire demo is buffered into memory before parsing
-   * begins; the wire format needs the signon datatables before entity data
-   * can be decoded, so incremental parsing is a separate redesign.
+   * The entire demo is buffered in memory; `parseStream` parses while it arrives.
    *
    * @example
    * ```ts

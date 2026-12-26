@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
+## [Unreleased]
+
+Everything that [`demofile`](https://github.com/saul/demofile) 2.10.0 does.
+One test lists each of its exports, class members, events and messages with
+the counterpart here; another runs both libraries over the same demo and
+compares all network messages, events, entity properties and getters.
+
+### Added
+- `DemoParser.parseStream()`: parse while the demo downloads.
+  `DemoParser.parseBroadcast()`: follow a live GOTV broadcast. `cancel()`.
+- Encrypted messages of matchmaking demos: `setEncryptionKey()` and
+  `extractPublicEncryptionKey()`.
+- Demos recorded by a player: decoded `userCommand`s (`command`),
+  `recordingPlayerSlot`, `Player.isRecordingDemo`.
+- Events `parseStart`, `parseEnd`, `tickStart`, `dataTablesReady`,
+  `baselineUpdated`, `entityPropsChanged`, `molotovDetonated` and
+  `netMessage`. `userMessage` carries the decoded `message`,
+  `stringTableUpdated` the `table` and its `changes`.
+- `DemoParser`: `resolveGameEvent()`, `playerBySlot()`,
+  `playerByAccountId()`, `playerBySteamId64()`, `entityOwner()`,
+  `entityMoveParent()`, `entityModel()`, `projectileType()`, `tickInterval`,
+  `currentTime`.
+- `Player`: scoreboard, `matchStats`, spotting, zones, money spent, clan tag,
+  crosshair and more. `Weapon`: `displayName`, `itemClassName`, `quality`,
+  `owner`, `previousOwner`, `ownerAmmo`. `Team.members`, `Entity.handle`,
+  `Entity.getArray()`.
+- `itemInfo()`, `paintKit()`, `decodeCrosshairCode()`, `decodeShareCode()`,
+  `parseBinaryKeyValues()`, `decodeUserMessage()`, `decodeNetMessage()`.
+
+### Changed
+- **Breaking:** an entity that comes back into view keeps its `Entity` object
+  and its values, and fires `entityUpdated` instead of `entityCreated`.
+- `itemPurchased` comes from the `item_purchase` game event in demos recorded
+  by a player, which have the purchase counters only of players in sight.
+
+### Fixed
+- Demos from before December 2020, without the Retakes mode, stopped parsing.
+- `dem_stringtables` frames were read byte-aligned. Demos recorded by a player
+  lost player names and entity baselines.
+- Entities took the class baseline where the server had named their own one,
+  and entities missing from a full update stayed.
+- String table updates reused the previous message's string history, and
+  entries sent without user data lost theirs.
+- Unsigned 32-bit properties read as negative numbers.
+- The position of `CFuncRotating` and of the GOTV client was wrong.
+- `velocity` of other players in demos recorded by a player is `undefined`
+  instead of a left-over value.
+- `gameRules` and `playerResource` did not notice when their entity was
+  replaced.
+
 ## [0.5.0] — 2026-12-25
 
 State and events that until now needed

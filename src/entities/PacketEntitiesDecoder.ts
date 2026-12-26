@@ -10,13 +10,14 @@
  * Wire structure (per `entity_data` payload):
  *   entityIndex = -1
  *   for i in 0..updated_entries:
- *     delta = readUBitVar()
+ *     delta = readUBitInt()
  *     entityIndex += delta + 1
  *     opFlag = readBits(2)   // bit 0 = leave-PVS, bit 1 = enter-PVS
  *     - 0b00 (preserve): existing entity update; read changed-prop list and decode.
  *     - 0b01 (leave-PVS): mark dormant; storage preserved, no event in M2.
- *     - 0b10 (enter-PVS): new entity; read classId + serial; apply baseline; read changed-prop list.
+ *     - 0b10 (enter-PVS): new or returning entity; read classId + serial; apply baseline; read changed-prop list.
  *     - 0b11 (leave + delete): free the slot; emit entityDeleted before bumping the version.
+ *   Delta messages end with a UBitInt count and UBitInt deletion deltas from -1.
  *
  * Pure function over its dependencies. State lives entirely in the
  * `EntityList` and the per-class `EntityStore`s; this module owns no fields.
@@ -165,15 +166,29 @@ export function readChangedFieldIndicesAndDecode(
  *
  * Thin adapter over `readChangedFieldIndicesAndDecode`.
  */
-function readAndApplyChangedProps(reader: BitReader, entity: Entity): readonly number[] {
+function readAndApplyChangedProps(
+  reader: BitReader,
+  entity: Entity,
+  oldValues: OldValues | undefined,
+): readonly number[] {
   return readChangedFieldIndicesAndDecode(
     reader,
     entity.serverClass.flattenedProps,
     entity.serverClass.className,
     (idx, value) => {
+      recordOldValue(entity, idx, oldValues);
       entity.store.write(entity.storageSlot, idx, value);
     },
   );
+}
+
+type OldValues = Map<number, PropertyValue | undefined>;
+
+function recordOldValue(entity: Entity, idx: number, oldValues: OldValues | undefined): void {
+  // The first write wins: a baseline write is followed by the delta's own.
+  if (oldValues !== undefined && !oldValues.has(idx)) {
+    oldValues.set(idx, entity.store.read(entity.storageSlot, idx));
+  }
 }
 
 /**
@@ -190,9 +205,51 @@ export function classIdBitsFor(serverClasses: ServerClassRegistry): number {
  */
 export interface PacketEntitiesEmit {
   onCreate: (entity: Entity) => void;
-  /** `changed` lists the flat-prop indices this update wrote. */
   onUpdate: (entity: Entity, changed: readonly number[]) => void;
   onDelete: (entity: Entity) => void;
+  onChange?: (entity: Entity, oldValues: ReadonlyMap<number, PropertyValue | undefined>) => void;
+}
+
+interface EntityBaseline {
+  readonly classId: number;
+  readonly values: ReadonlyMap<number, PropertyValue>;
+}
+
+/**
+ * The two sets of per-entity baselines of a connection. While the client
+ * reads against one set, the server fills the other (`update_baseline`), then
+ * they swap. They matter in recordings where entities leave and re-enter the
+ * PVS, that is, those made by a player.
+ */
+export class EntityBaselines {
+  private readonly sets: readonly [Map<number, EntityBaseline>, Map<number, EntityBaseline>] = [
+    new Map(),
+    new Map(),
+  ];
+
+  get(set: number, entityId: number, classId: number): EntityBaseline | undefined {
+    const baseline = this.sets[set === 1 ? 1 : 0].get(entityId);
+    return baseline?.classId === classId ? baseline : undefined;
+  }
+
+  updateOther(set: number, entity: Entity): void {
+    this.sets[set === 1 ? 0 : 1].set(entity.id, {
+      classId: entity.serverClass.classId,
+      values: new Map(entity.entries()),
+    });
+  }
+
+  clear(): void {
+    for (const set of this.sets) set.clear();
+  }
+}
+
+function deleteEntity(entityList: EntityList, entityId: number, emit: PacketEntitiesEmit): void {
+  const existing = entityList.get(entityId);
+  if (existing === undefined) return;
+  // Listeners can read final values until delete bumps the slot version.
+  emit.onDelete(existing);
+  entityList.delete(entityId);
 }
 
 /**
@@ -206,11 +263,17 @@ export function decodePacketEntities(
   serverClassRegistry: ServerClassRegistry,
   stringTables: StringTableManager,
   emit: PacketEntitiesEmit,
+  baselines: EntityBaselines = new EntityBaselines(),
 ): void {
   const data = msg.entityData ?? new Uint8Array();
   if (data.length === 0) return;
   const reader = new BitReader(data);
   const updatedEntries = msg.updatedEntries ?? 0;
+  const isDelta = msg.isDelta ?? false;
+  const baselineSet = msg.baseline ?? 0;
+  // A full update lists every entity that exists; the others are gone.
+  const mentioned = isDelta ? undefined : new Set<number>();
+  if (!isDelta) baselines.clear();
 
   const classIdBits = classIdBitsFor(serverClassRegistry);
 
@@ -220,20 +283,14 @@ export function decodePacketEntities(
     const indexDelta = readUBitInt(reader);
     const entityId = prevEntityIndex + 1 + indexDelta;
     prevEntityIndex = entityId;
+    mentioned?.add(entityId);
 
     // 2-bit op flag, read as two single bits in wire order.
     const isLeaving = reader.readBit() === 1;
     if (isLeaving) {
       const isDelete = reader.readBit() === 1;
       if (isDelete) {
-        // Emit BEFORE delete so listeners can read final values (the slot
-        // version is still the one captured by the Entity view at this
-        // point — `EntityList.delete` bumps it).
-        const existing = entityList.get(entityId);
-        if (existing !== undefined) {
-          emit.onDelete(existing);
-          entityList.delete(entityId);
-        }
+        deleteEntity(entityList, entityId, emit);
       } else {
         entityList.leavePVS(entityId);
       }
@@ -242,9 +299,6 @@ export function decodePacketEntities(
 
     const isEntering = reader.readBit() === 1;
     if (isEntering) {
-      // New entity (or re-create at the same id): read classId + serial and
-      // a fresh changed-prop list. Apply baseline before the create-delta so
-      // the delta overrides any baseline-default fields.
       const classId = reader.readBits(classIdBits);
       const serialNumber = reader.readBits(10);
 
@@ -253,44 +307,54 @@ export function decodePacketEntities(
         throw new Error(`decodePacketEntities: unknown classId ${classId} at entityId ${entityId}`);
       }
 
-      // ADR-002 amendment line 254 forbade enter-PVS-with-different-class
-      // and threw `EntityClassMismatchError`, with an explicit escape hatch:
-      // "Throw now, revisit if a real demo trips it." de_nuke trips it (TASK-021b
-      // diagnostic: entity 417 re-created with class 11 over class 143, then a
-      // ~94k-error cascade because the throw aborted the rest of the message,
-      // leaving subsequent entities un-created and "update for unknown entity"
-      // erroring on every later message). Per the ADR's documented re-visit
-      // path, treat it as a missed delete: emit synthetic onDelete for the
-      // stale slot, free it via EntityList.delete, then re-create cleanly.
-      const existingForClassCheck = entityList.get(entityId);
-      if (
-        existingForClassCheck !== undefined &&
-        existingForClassCheck.serverClass.classId !== serverClass.classId
-      ) {
-        emit.onDelete(existingForClassCheck);
-        entityList.delete(entityId);
+      // Same serial and class: the entity we know came back into the PVS (or
+      // is repeated by a full update). Anything else took over its slot, and
+      // the server does not announce the deletion of the previous one.
+      let entity = entityList.get(entityId);
+      const returning =
+        entity !== undefined &&
+        entity.serialNumber === serialNumber &&
+        entity.serverClass.classId === serverClass.classId;
+      if (entity === undefined || !returning) {
+        deleteEntity(entityList, entityId, emit);
+        entity = entityList.create(entityId, serverClass, serialNumber);
+      } else {
+        entity.state = "active";
+      }
+      const target = entity;
+      const oldValues: OldValues | undefined =
+        returning && emit.onChange !== undefined ? new Map() : undefined;
+      const changed: number[] = [];
+      const writeBaselineProp = (propIdx: number, value: PropertyValue): void => {
+        recordOldValue(target, propIdx, oldValues);
+        target.store.write(target.storageSlot, propIdx, value);
+        if (returning) changed.push(propIdx);
+      };
+
+      // The server encoded the new state against the entity's own baseline if
+      // it has one, and against its class's instance baseline otherwise. The
+      // latter may legitimately be missing (its string-table entry can arrive
+      // after the first entity); decode failures propagate.
+      const own = isDelta ? baselines.get(baselineSet, entityId, classId) : undefined;
+      if (own !== undefined) {
+        for (const [propIdx, value] of own.values) writeBaselineProp(propIdx, value);
+      } else {
+        const baseline = getOrDecodeBaseline(serverClass, stringTables);
+        if (baseline !== undefined) applyBaseline(baseline, writeBaselineProp);
       }
 
-      // EntityList.create handles same-class re-create (frees old slot,
-      // allocates new) per ADR-002. The class-mismatch case above made the
-      // slot empty, so this is now a fresh allocation.
-      const entity = entityList.create(entityId, serverClass, serialNumber);
-
-      // Baseline lookup is best-effort for the missing-table case (the
-      // instancebaseline string-table entry can race with ClassInfo, in
-      // which case `getOrDecodeBaseline` returns undefined and the
-      // create-delta below will populate the entity). Decode FAILURES are
-      // now genuine bugs — they propagate so they're caught by the
-      // entityDecodeError surface, not silently swallowed.
-      const baseline = getOrDecodeBaseline(serverClass, stringTables);
-      if (baseline !== undefined) {
-        applyBaseline(baseline, (propIdx, value) => {
-          entity.store.write(entity.storageSlot, propIdx, value);
-        });
+      const written = readAndApplyChangedProps(reader, target, oldValues);
+      if (msg.updateBaseline === true) baselines.updateOther(baselineSet, target);
+      if (oldValues !== undefined) emit.onChange?.(target, oldValues);
+      if (returning) {
+        const all = new Set([...changed, ...written]);
+        emit.onUpdate(
+          target,
+          [...all].sort((a, b) => a - b),
+        );
+      } else {
+        emit.onCreate(target);
       }
-
-      readAndApplyChangedProps(reader, entity);
-      emit.onCreate(entity);
       continue;
     }
 
@@ -299,7 +363,24 @@ export function decodePacketEntities(
     if (entity === undefined) {
       throw new Error(`decodePacketEntities: update for unknown entity ${entityId}`);
     }
-    const changed = readAndApplyChangedProps(reader, entity);
+    const oldValues: OldValues | undefined = emit.onChange === undefined ? undefined : new Map();
+    const changed = readAndApplyChangedProps(reader, entity, oldValues);
+    if (oldValues !== undefined) emit.onChange?.(entity, oldValues);
     emit.onUpdate(entity, changed);
+  }
+
+  if (mentioned !== undefined) {
+    for (const [entityId] of [...entityList.entries()]) {
+      if (!mentioned.has(entityId)) deleteEntity(entityList, entityId, emit);
+    }
+    return;
+  }
+
+  const deleteCount = readUBitInt(reader);
+  let entityId = -1;
+  for (let i = 0; i < deleteCount; i++) {
+    // Explicit deletions use the exact distance, without the update stream's +1.
+    entityId += readUBitInt(reader);
+    deleteEntity(entityList, entityId, emit);
   }
 }

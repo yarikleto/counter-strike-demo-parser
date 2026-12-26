@@ -23,6 +23,7 @@
  */
 import type { FlattenedSendProp } from "../datatables/ServerClass.js";
 import { SendPropType } from "../datatables/SendTable.js";
+import { SPropFlags } from "../datatables/SPropFlags.js";
 
 export type PropColumnKind =
   | "int"
@@ -38,6 +39,8 @@ export interface PropColumn {
   readonly kind: PropColumnKind;
   /** Prop's index within its kind's column array. */
   readonly offset: number;
+  /** Integers are stored as signed; whether to read them back as unsigned. */
+  readonly unsigned: boolean;
 }
 
 export interface PropColumnLayout {
@@ -128,7 +131,7 @@ export function computePropColumns(flattenedProps: readonly FlattenedSendProp[])
         offset = numBigIntProps++;
         break;
     }
-    columns[i] = { kind, offset };
+    columns[i] = { kind, offset, unsigned: (fp.prop.flags & SPropFlags.UNSIGNED) !== 0 };
   }
 
   return {
