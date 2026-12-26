@@ -511,7 +511,7 @@ toward `score`. Deciding which restart starts "the" match is up to you.
 
 ## Status
 
-`v0.5.0`. Validated on the 5v5 `de_nuke` fixture and on 128-tick GOTV demos
+`v0.6.0`. Validated on the 5v5 `de_nuke` fixture and on 128-tick GOTV demos
 of community-server matches with up to 21 players, and bit-identical to
 `demoinfocs-golang` on the kill stream of the fixture. The public API may still change before `1.0`; see the
 [changelog](./CHANGELOG.md) for breaking changes.

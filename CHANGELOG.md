@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
-## [Unreleased]
+## [0.6.0] — 2026-12-26
 
 Everything that [`demofile`](https://github.com/saul/demofile) 2.10.0 does.
 One test lists each of its exports, class members, events and messages with
