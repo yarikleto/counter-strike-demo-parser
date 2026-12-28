@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
+## [Unreleased]
+
+### Added
+- Voice decoding, in Node and browsers: `voiceSpeeches(demo.voice)` groups the
+  voice messages into push-to-talk bursts and `createVoiceDecoder()` turns
+  them, or raw `vaudio_celt` frames, into samples. The CELT decoder is
+  WebAssembly inside the bundle (about 53 KB); bundlers drop it when unused.
+
 ## [0.6.0] — 2026-12-26
 
 Everything that [`demofile`](https://github.com/saul/demofile) 2.10.0 does.

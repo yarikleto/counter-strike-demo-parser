@@ -8,10 +8,11 @@
  * ({@link voiceFrame}). `player[i]` indexes `DemoResult.players`, or is
  * `NO_PLAYER` (0xffff) when the speaker could not be resolved.
  *
- * Nothing is decoded. Engine-format payloads (`format` 1, the CS:GO
+ * Nothing is decoded here (see `voiceSpeeches` and `createVoiceDecoder`
+ * for that). Engine-format payloads (`format` 1, the CS:GO
  * default) are whole frames of the codec named by `codec`; for
  * `vaudio_celt` that is 64-byte CELT frames of 512 samples at 22050 Hz with
- * no header — see the README's "Voice" section for how to decode them.
+ * no header.
  */
 import type { DemoParser } from "../DemoParser.js";
 import type { ParserEventMap } from "../events/ParserEventMap.js";

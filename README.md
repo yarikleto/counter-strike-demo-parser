@@ -31,8 +31,8 @@ included), ESM-first with CJS dual export, no native dependencies.
 - Covers what [`demofile`](https://github.com/saul/demofile) 2.10.0 does,
   checked by tests that run both on the same demos: demos recorded by a player,
   encrypted matchmaking chat, live GOTV broadcasts, crosshair codes.
-- Opt-in voice: every player's voice packets with speaker, timing and the
-  raw CELT frames, ready for a decoder.
+- Opt-in voice: every player's voice packets with speaker and timing, and a
+  built-in decoder that turns them into samples.
 - Progress reporting and cancellation (`onProgress`, `AbortSignal`).
 - Bit-identical to [`demoinfocs-golang`](https://github.com/markus-wa/demoinfocs-golang)
   on the cross-validated kill stream (337/337 kills on the `de_nuke` fixture).
@@ -265,7 +265,7 @@ as `round_announce_match_start` or `begin_new_match` can be placed in time.
 GOTV demos record players' voice when the server relays it (`tv_relayvoice
 1`, the default). With `collectVoice: true`, `demo.voice` keeps every
 `CSVCMsg_VoiceData` message: one row per message in wire order, plus all
-payloads concatenated in `voice.data`. Nothing is decoded. A talkative
+payloads concatenated in `voice.data`, still encoded. A talkative
 one-hour match holds 3–6 MB of payload; the default parse is unaffected and
 collecting costs up to about 3 % of parse time. `voiceBuffers()` returns the
 transfer list; `voiceFrame(voice, i)` is row `i`'s payload (a view, no copy).
@@ -327,32 +327,35 @@ the CELT calls above, 64 bytes at a time from the start of the payload) and
 Playing voice in a replay and showing who is talking:
 
 ```typescript
-import { NO_PLAYER, parseDemo, voiceFrame } from "counter-strike-demo-parser";
+import { createVoiceDecoder, parseDemo, voiceSpeeches } from "counter-strike-demo-parser";
 
 const demo = await parseDemo(bytes, { collectVoice: true });
 const voice = demo.voice!;
+const decoder = await createVoiceDecoder();
 
-// Anchor each talk burst at the tick of its first message, then place every
-// frame by the speaker's sample clock.
-const bursts = new Map<string, { tick: number; sampleOffset: number }>();
-for (let i = 0; i < voice.length; i++) {
-  const speaker = voice.player[i];
-  if (speaker === NO_PLAYER) continue;
-  const key = `${speaker}:${voice.sectionNumber[i]}`;
-  let burst = bursts.get(key);
-  if (!burst) bursts.set(key, (burst = { tick: voice.tick[i], sampleOffset: voice.sampleOffset[i] }));
-  const startSeconds =
-    burst.tick / demo.tickRate + (voice.sampleOffset[i] - burst.sampleOffset) / voice.sampleRate;
-
-  const payload = voiceFrame(voice, i);
-  for (let f = 0; f * voice.frameBytes < payload.length; f++) {
-    const frame = payload.subarray(f * voice.frameBytes, (f + 1) * voice.frameBytes);
-    const pcm = celtDecoderFor(speaker).decode(frame); // your CELT build: 512 Int16 samples
-    schedule(speaker, startSeconds + (f * voice.frameSamples) / voice.sampleRate, pcm);
-    markSpeaking(demo.players[speaker].name, startSeconds, voice.frameSamples / voice.sampleRate);
-  }
+for (const speech of voiceSpeeches(voice)) {
+  const { name } = demo.players[speech.player];
+  const startSeconds = speech.tick / demo.tickRate;
+  const samples = decoder.decodeSpeech(voice, speech); // mono Float32Array at voice.sampleRate
+  schedule(name, startSeconds, samples);
+  markSpeaking(name, startSeconds, speech.sampleCount / voice.sampleRate);
 }
 ```
+
+`voiceSpeeches()` returns one entry per push-to-talk burst:
+`{ player, tick, sampleCount, rows }`. Its frames are placed by the speaker's
+sample clock, and lost packets become silence. Decode the speeches you need
+one at a time: all of a match at once takes about 100 MB. Samples of a hot
+microphone can exceed -1..1, so clamp them before converting to 16 bits.
+`voiceSpeeches()` throws for a codec other than `vaudio_celt`.
+
+With the streaming API, collect `data` of the `voiceData` events of one
+speaker and pass a whole stretch of it to `decoder.decode(frames)`.
+
+The decoder is CELT 0.11.3 compiled to WebAssembly and embedded in the
+bundle, so there is no file to serve; a page with a Content Security Policy
+needs `'wasm-unsafe-eval'`. It is BSD-licensed, see
+[`voice-decoder/COPYING`](./voice-decoder/COPYING).
 
 ### Grenades
 

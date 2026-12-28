@@ -32,8 +32,10 @@ if (existsSync(FIXTURE)) {
   if (n < 1072) head = undefined; // LFS pointer, not the demo
 }
 
-/** Parse the fixture head and check signon produced real state. */
-function exercise(mod) {
+/** Decode a made-up voice frame, then parse the fixture head and check signon produced real state. */
+async function exercise(mod) {
+  const decoder = await mod.createVoiceDecoder();
+  if (decoder.decode(new Uint8Array(64)).length !== 512) throw new Error("voice not decoded");
   if (head === undefined) return;
   const parser = new mod.DemoParser(head.slice());
   let tables = 0;
@@ -50,7 +52,7 @@ async function check(label, load, expected) {
     for (const name of expected) {
       if (mod[name] === undefined) failures.push(`${label}: missing export "${name}"`);
     }
-    exercise(mod);
+    await exercise(mod);
     console.log(`ok   ${label}`);
   } catch (err) {
     failures.push(`${label}: ${err.code ?? ""} ${err.message}`);
@@ -58,7 +60,7 @@ async function check(label, load, expected) {
   }
 }
 
-const core = ["DemoParser", "parseDemo"];
+const core = ["DemoParser", "parseDemo", "createVoiceDecoder", "voiceSpeeches"];
 
 await check("esm  counter-strike-demo-parser", () => import("counter-strike-demo-parser"), core);
 await check("cjs  counter-strike-demo-parser", () => require("counter-strike-demo-parser"), core);

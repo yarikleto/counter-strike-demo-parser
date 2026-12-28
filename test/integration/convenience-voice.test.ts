@@ -6,13 +6,21 @@
  *   - vaudio_celt geometry: 64-byte frames, 512 samples, 22050 Hz
  *   - every speaker resolves to a roster entry with a SteamID
  *   - sample clock and sequence bytes advance with the payload
+ *   - speeches hold every message once and decode to audible sound
  *   - columns are right-sized, transferable and structured-cloneable
  */
 import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DemoParser } from "../../src/node.js";
-import { NO_PLAYER, VoiceFormat, voiceBuffers, voiceFrame } from "../../src/browser.js";
+import {
+  NO_PLAYER,
+  VoiceFormat,
+  createVoiceDecoder,
+  voiceBuffers,
+  voiceFrame,
+  voiceSpeeches,
+} from "../../src/browser.js";
 import type { DemoResult, PlayerVoice } from "../../src/browser.js";
 import { fixtureAvailable } from "./_fixture.js";
 
@@ -104,6 +112,23 @@ describe.skipIf(!fixtureAvailable)("DemoResult.voice (de_nuke)", () => {
     }
     // Almost every message follows the previous one with no lost frames.
     expect(exact).toBeGreaterThan(compared * 0.99);
+  });
+
+  it("decodes every speech to audible sound", async () => {
+    const speeches = voiceSpeeches(voice);
+    const rows = speeches.flatMap((s) => s.rows).sort((a, b) => a - b);
+    expect(rows).toEqual(Array.from({ length: voice.length }, (_, i) => i));
+
+    const decoder = await createVoiceDecoder();
+    const energyOf = new Map<number, number>();
+    for (const speech of speeches) {
+      const samples = decoder.decodeSpeech(voice, speech);
+      expect(samples.length).toBe(speech.sampleCount);
+      const energy = samples.reduce((sum, s) => sum + s * s, 0);
+      expect(Number.isFinite(energy)).toBe(true);
+      energyOf.set(speech.player, (energyOf.get(speech.player) ?? 0) + energy);
+    }
+    expect([...energyOf.values()].filter((energy) => energy > 1).length).toBeGreaterThan(1);
   });
 
   it("has right-sized, independently transferable columns", () => {
