@@ -85,7 +85,7 @@
     },
     "packageManager": {
       "name": "npm",
-      "version": ">=10 <11",
+      "version": ">=10",
       "onFail": "error"
     }
   },
