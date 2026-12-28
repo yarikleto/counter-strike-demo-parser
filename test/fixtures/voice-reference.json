@@ -1,0 +1,50 @@
+{
+  "source": "Native CELT 0.11.3, mono 22050 Hz, 512 samples per 64 bytes, postfilter enabled. Two consecutive frames of int16 test noise. Starting with unsigned x = 7, each sample uses x = (1664525 * x + 1013904223) mod 2^32, pcm = (x >> 18) - 8192.",
+  "base64": "GH6cECYaxr6TwtUxXIc8neYgAnJiUz7MC5wGx0VjfgS94z4STeFq/zcmaNAl/uZotaRgwyS4uaHSXL7lYHcMzxhlPCEQ6Mq7Qt92LkuAW6rAaPR53xj5vTxvfflOW6VBPAq2q46XINGMXRXr7pNf6dKBJn87fcgIsaRSWath0T0=",
+  "samples": [
+    {
+      "index": 63,
+      "value": 0.0908293426
+    },
+    {
+      "index": 127,
+      "value": -0.09075251222
+    },
+    {
+      "index": 255,
+      "value": 0.03968092054
+    },
+    {
+      "index": 511,
+      "value": 0.1428795606
+    },
+    {
+      "index": 512,
+      "value": 0.1342189908
+    },
+    {
+      "index": 513,
+      "value": -0.08722812682
+    },
+    {
+      "index": 530,
+      "value": -0.01387208886
+    },
+    {
+      "index": 555,
+      "value": 0.1668303609
+    },
+    {
+      "index": 758,
+      "value": 0.0992301777
+    },
+    {
+      "index": 945,
+      "value": 0.07122714072
+    },
+    {
+      "index": 1023,
+      "value": 0.1718740165
+    }
+  ]
+}

@@ -10,7 +10,7 @@
  *
  * Nothing is decoded here (see `voiceSpeeches` and `createVoiceDecoder`
  * for that). Engine-format payloads (`format` 1, the CS:GO
- * default) are whole frames of the codec named by `codec`; for
+ * default) are whole frames of the codec named by `codec`. For
  * `vaudio_celt` that is 64-byte CELT frames of 512 samples at 22050 Hz with
  * no header.
  */
@@ -75,9 +75,8 @@ export interface PlayerVoice {
   readonly sequenceBytes: Int32Array;
   /**
    * The speaker's sample clock (at `sampleRate`) at the start of this
-   * payload (`uncompressed_sample_offset`). It runs across sections, so the
-   * difference between two messages of one speaker is the exact time between
-   * them; use it to place frames and insert silence for gaps.
+   * payload (`uncompressed_sample_offset`, zero if absent). It runs across
+   * sections and wraps modulo 2^32. See `voiceSpeeches` for placement.
    */
   readonly sampleOffset: Uint32Array;
   /** Start of the payload in `data`. */
@@ -110,11 +109,13 @@ export function voiceBuffers(voice: PlayerVoice): ArrayBuffer[] {
   ].map((column) => column.buffer as ArrayBuffer);
 }
 
-/** Frame geometry of the engine codecs this recorder knows. */
-const CODECS: Readonly<Record<string, readonly [number, number, number]>> = {
-  // sampleRate, frameSamples, frameBytes
-  vaudio_celt: [22050, 512, 64],
-};
+/** Geometry shared by the recorder and the embedded CELT decoder. */
+export const CELT = {
+  codec: "vaudio_celt",
+  sampleRate: 22050,
+  frameSamples: 512,
+  frameBytes: 64,
+} as const;
 
 const SPEC = {
   tick: Int32Array,
@@ -153,15 +154,15 @@ export class VoiceRecorder {
   /** Right-sized columns of every message so far. */
   snapshot(): PlayerVoice {
     const codec = this.init?.codec ?? "";
-    const [sampleRate, frameSamples, frameBytes] = CODECS[codec] ?? [0, 0, 0];
+    const geometry = codec === CELT.codec ? CELT : undefined;
     return {
       length: this.table.length,
       codec,
       quality: this.init?.quality ?? 0,
       version: this.init?.version ?? 0,
-      sampleRate,
-      frameSamples,
-      frameBytes,
+      sampleRate: geometry?.sampleRate ?? 0,
+      frameSamples: geometry?.frameSamples ?? 0,
+      frameBytes: geometry?.frameBytes ?? 0,
       ...this.table.snapshot(),
       data: this.data.slice(0, this.bytes),
     };

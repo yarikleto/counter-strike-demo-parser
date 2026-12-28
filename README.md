@@ -10,9 +10,10 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22-417e38)](https://nodejs.org)
 
-Parse CS:GO `.dem` files and extract everything: every kill, every entity,
-every event. Pure TypeScript, runs in Node and in the browser (Web Workers
-included), ESM-first with CJS dual export, no native dependencies.
+Parse CS:GO `.dem` files and extract every kill, entity and event. The
+TypeScript parser runs in Node, browsers and Web Workers. It ships as ESM
+and CommonJS with no required native dependencies. The optional voice
+decoder uses embedded WebAssembly.
 
 ## Features
 
@@ -69,8 +70,8 @@ for (const kill of demo.kills) {
 ## Browser: parse in a Web Worker
 
 Parsing a 150 MB demo takes about a second and a few hundred MB of memory,
-so run it in a worker. The worker below is the one the browser smoke test
-(`npm run test:browser`) runs in Chrome.
+so run it in a worker. The Chrome smoke test (`npm run test:browser`) uses
+this pattern and checks the voice decoder against native CELT samples.
 
 ```typescript
 // demo-worker.ts
@@ -263,7 +264,7 @@ as `round_announce_match_start` or `begin_new_match` can be placed in time.
 ### Voice
 
 GOTV demos record players' voice when the server relays it (`tv_relayvoice
-1`, the default). With `collectVoice: true`, `demo.voice` keeps every
+1`, the default). With `collectVoice: true`, `demo.voice` keeps every nonempty
 `CSVCMsg_VoiceData` message: one row per message in wire order, plus all
 payloads concatenated in `voice.data`, still encoded. A talkative
 one-hour match holds 3–6 MB of payload; the default parse is unaffected and
@@ -280,7 +281,7 @@ transfer list; `voiceFrame(voice, i)` is row `i`'s payload (a view, no copy).
 | `flags` | `Uint8Array` | `VoiceFlags.Proximity`, `VoiceFlags.Caster` |
 | `sectionNumber` | `Uint32Array` | the speaker's talk burst; +1 each time they press push-to-talk |
 | `sequenceBytes` | `Int32Array` | bytes the speaker sent in this section, including this message |
-| `sampleOffset` | `Uint32Array` | the speaker's sample clock at the start of this payload (`uncompressed_sample_offset`) |
+| `sampleOffset` | `Uint32Array` | the speaker's sample clock at the start of this payload, modulo 2³² (zero if absent) |
 | `offset`, `size` | `Uint32Array` | where the payload sits in `data` |
 | `data` | `Uint8Array` | every payload, concatenated |
 
@@ -294,26 +295,16 @@ server, 324,556 messages, about 399,000 frames; see the sources below):
 
 - `svc_VoiceInit` announces `codec "vaudio_celt"`, quality 5, version 3, and
   every voice message has `format` 1 (`VOICEDATA_FORMAT_ENGINE`).
-- An engine-format payload is 1–5 CELT frames of exactly 64 bytes each,
-  back to back, with **no header** (73–92 % of messages hold one frame,
-  nearly all the rest two). Split it every 64 bytes and decode each frame on
-  its own.
-- Each frame decodes to 512 mono 16-bit samples at 22050 Hz (23.2 ms),
-  i.e. 43.07 frames per second of speech; measured against ticks, speakers
-  send 44 frames/s.
-- The decoder is a CELT custom mode: `celt_mode_create(22050, 512)`,
-  `celt_decoder_create_custom(mode, 1)`, `celt_decode(dec, frame, 64, pcm,
-  512)`. That is the CELT 0.9–0.11 API (CELT 0.7 has neither
-  `celt_decoder_create_custom` nor a frame-size argument); both reference
-  decoders below build against CELT 0.11 headers and call Valve's own
-  `vaudio_celt` library. Keep one decoder state per speaker: CELT frames are
-  not independent.
-- `sampleOffset` advances by 512 per frame and keeps running across talk
-  bursts at 22050 Hz, so `sampleOffset` differences place every frame and
-  every burst exactly. When it jumps by more than the previous payload's
-  frames × 512 (0.2–0.7 % of frames on real demos), packets were lost: fill
-  the gap with silence or CELT packet-loss concealment. `sequenceBytes` jumps
-  the same way.
+- An engine-format payload contains 1–5 consecutive 64-byte CELT frames
+  without a separate packet header. Most messages (73–92 %) hold one frame.
+- Each frame represents 512 mono samples at 22050 Hz (23.2 ms). The built-in
+  decoder calls `celt_decode_float` and returns a `Float32Array`. The two
+  reference decoders below use the 16-bit `celt_decode` API with the same
+  custom mode, `celt_mode_create(22050, 512)` and
+  `celt_decoder_create_custom(mode, 1)`.
+- `sampleOffset` normally advances by 512 per frame and runs across talk
+  bursts. Within a burst, a jump larger than the preceding packet's duration
+  indicates lost audio. `sequenceBytes` also advances past missing packets.
 - `proximity` and `caster` were 0 and `audible_mask` 3 on every message.
 
 Sources: [akiver/csgo-voice-extractor](https://github.com/akiver/csgo-voice-extractor)
@@ -324,7 +315,8 @@ the CELT calls above, 64 bytes at a time from the start of the payload) and
 (same mode, 64-byte steps, CELT 0.11.1 headers). `demoinfocs-golang` passes
 `CSVCMsg_VoiceData` through without decoding it.
 
-Playing voice in a replay and showing who is talking:
+For replay, schedule each speech at the arrival tick of its first packet.
+Here `schedule` and `markSpeaking` are application callbacks.
 
 ```typescript
 import { createVoiceDecoder, parseDemo, voiceSpeeches } from "counter-strike-demo-parser";
@@ -342,20 +334,36 @@ for (const speech of voiceSpeeches(voice)) {
 }
 ```
 
-`voiceSpeeches()` returns one entry per push-to-talk burst:
-`{ player, tick, sampleCount, rows }`. Its frames are placed by the speaker's
-sample clock, and lost packets become silence. Decode the speeches you need
-one at a time: all of a match at once takes about 100 MB. Samples of a hot
-microphone can exceed -1..1, so clamp them before converting to 16 bits.
-`voiceSpeeches()` throws for a codec other than `vaudio_celt`.
+`voiceSpeeches(voice)` returns `{ player, tick, sampleCount, rows }` entries
+in start order. It skips unknown speakers, non-engine packets and incomplete
+payloads. Empty input returns `[]`. Nonempty input requires `vaudio_celt`
+with the frame geometry above.
 
-With the streaming API, collect `data` of the `voiceData` events of one
-speaker and pass a whole stretch of it to `decoder.decode(frames)`.
+Each new section starts a speech. The speaker's sample clock can wrap
+through zero. When consecutive clock values are both zero, the decoder
+uses the section's cumulative byte counts if available. It trims matching
+whole-frame repeats up to a second late. A clock reset, ambiguous overlap or
+gap over one second starts a new speech. Gaps up to one second become silence.
+The decoder resets after a gap or a frame it rejects. Corruption that CELT
+cannot detect may still produce sound.
 
-The decoder is CELT 0.11.3 compiled to WebAssembly and embedded in the
-bundle, so there is no file to serve; a page with a Content Security Policy
-needs `'wasm-unsafe-eval'`. It is BSD-licensed, see
-[`voice-decoder/COPYING`](./voice-decoder/COPYING).
+Decode only the speeches needed for playback. Each decoded frame takes
+2048 bytes, plus four bytes per missing sample. `voiceSpeeches` splits
+long speeches at packet boundaries to keep each result within 64 MiB.
+It skips packets too large to fit on their own and throws `RangeError`
+if overlapping packets leave no safe split. Clamp samples to [-1, 1]
+before converting to 16-bit PCM.
+
+For streaming, copy and concatenate consecutive `voiceData.data` payloads
+from one speaker and section, then call `decoder.decode(frames)` once for
+that stretch. Every call starts with fresh state. Raw bytes carry no timing
+information, so handle gaps separately. Partial frames and raw inputs over
+2 MiB throw `RangeError`.
+
+The bundle embeds CELT 0.11.3 as WebAssembly. There is no separate file
+to serve. A restrictive `script-src` policy may need `'wasm-unsafe-eval'`.
+ESM bundlers can remove the decoder when unused. CommonJS can retain it.
+Include the [decoder notices](./voice-decoder/COPYING) when redistributing it.
 
 ### Grenades
 
@@ -541,8 +549,8 @@ Apple M5, Node 22. `npm run bench` (80 MB `de_nuke` fixture, `--expose-gc`):
 ## Native addon (optional)
 
 The repo ships an opt-in N-API native addon scaffold under `native/`. It is
-**not** built or required by the default install path; a fresh
-`npm install counter-strike-demo-parser` is pure TypeScript.
+**not** built or required by the default install path. Voice decoding also
+works without this addon.
 
 To build the native addon locally:
 
@@ -590,4 +598,5 @@ discuss the approach.
 
 ## License
 
-[MIT](./LICENSE)
+The parser is [MIT-licensed](./LICENSE). The embedded CELT decoder
+includes [BSD-licensed code and its redistribution notices](./voice-decoder/COPYING).

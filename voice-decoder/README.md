@@ -1,10 +1,23 @@
 # Voice decoder
 
-CS:GO demos hold the voice chat as CELT 0.11, which neither Node nor browsers can play. `build.sh` compiles the
-decoder to WebAssembly and writes it, as base64, to `src/generated/celtWasm.ts`, so it is bundled without a separate
-file to load.
+`build.sh` compiles the CS:GO `vaudio_celt` decoder and `glue.c` to
+WebAssembly, then embeds the bytes as base64 in `src/generated/celtWasm.ts`.
+The generated file is checked in. Normal package builds only need Node.
 
-- Source: `https://downloads.xiph.org/releases/celt/celt-0.11.3.tar.gz`, unchanged, under the BSD license in
-  `COPYING`. The library is no longer maintained. `glue.c` is the interface to it.
-- Compiler: Zig 0.17.1, for example from `pip download ziglang==0.17.1`.
-- Older versions of CELT decode without an error but sound wrong.
+To regenerate it, unpack the unchanged [CELT 0.11.3 release](https://downloads.xiph.org/releases/celt/celt-0.11.3.tar.gz)
+and use Zig 0.17.1. The source archive's SHA-256 is
+`7e64815d4a8a009d0280ecd235ebd917da3abdcfd8f7d0812218c085f9480836`.
+
+```sh
+ZIG=/path/to/zig CELT=/path/to/celt-0.11.3 ./voice-decoder/build.sh
+npm run test:dist
+```
+
+`test/fixtures/voice-reference.json` contains two consecutive frames of
+synthetic noise and selected samples from a native CELT 0.11.3 build with
+the postfilter enabled. The samples on both sides of the frame boundary
+check that the decoder preserves state. The tests use this reference in
+Node and a browser worker without requiring a voice recording.
+
+The npm package includes [COPYING](./COPYING), which collects the release
+notice and the file-specific terms for libcelt, KISS FFT and `os_support.h`.

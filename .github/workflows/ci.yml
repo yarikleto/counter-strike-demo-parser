@@ -85,7 +85,9 @@ jobs:
         run: |
           set -euo pipefail
           node -e "
-            const p = JSON.parse(require('fs').readFileSync('pack.json', 'utf8'))[0];
+            const fs = require('fs');
+            // npm 10/11 emit an array. npm 12 keys the result by package name.
+            const [p] = Object.values(JSON.parse(fs.readFileSync('pack.json', 'utf8')));
             const sizeMb = p.size / (1024 * 1024);
             console.log('packed size:', sizeMb.toFixed(2), 'MB');
             console.log('unpacked size:', (p.unpackedSize / (1024 * 1024)).toFixed(2), 'MB');
@@ -94,12 +96,16 @@ jobs:
               process.exit(1);
             }
             const files = new Set(p.files.map(f => f.path));
-            const required = ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'native/binding.gyp'];
+            const required = ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'native/binding.gyp', 'voice-decoder/COPYING'];
             for (const f of required) {
               if (!files.has(f)) {
                 console.error('missing required file in tarball:', f);
                 process.exit(1);
               }
+            }
+            const notices = fs.readFileSync('voice-decoder/COPYING', 'utf8');
+            for (const author of ['Mark Borgerding', 'Xiph.Org Foundation', 'Jean-Marc Valin']) {
+              if (!notices.includes(author)) throw new Error('missing voice decoder notice for ' + author);
             }
             const hasDist = [...files].some(f => f.startsWith('dist/'));
             const hasNativeSrc = [...files].some(f => f.startsWith('native/src/'));
