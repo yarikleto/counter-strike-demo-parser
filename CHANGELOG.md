@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
+## [0.7.0] — 2026-12-29
+
+### Added
+- Voice decoding in Node, browsers and Web Workers. With `collectVoice` enabled,
+  `voiceSpeeches(demo.voice)` groups packets by speaker and section.
+  `createVoiceDecoder()` decodes those stretches or raw `vaudio_celt` frames
+  to mono float samples at 22050 Hz. Each call returns at most 64 MiB.
+  The embedded WebAssembly adds about 53 KB of base64. ESM bundlers can
+  drop the unused decoder. CommonJS bundles may retain it.
+
 ## [0.6.0] — 2026-12-26
 
 Everything that [`demofile`](https://github.com/saul/demofile) 2.10.0 does.

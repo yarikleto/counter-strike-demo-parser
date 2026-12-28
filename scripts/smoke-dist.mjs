@@ -13,11 +13,16 @@
  * Run after a build: `npm run build && node scripts/smoke-dist.mjs`
  * (wired up as `npm run test:dist`).
  */
+import { Buffer } from "node:buffer";
 import { createRequire } from "node:module";
-import { existsSync, openSync, readSync, closeSync } from "node:fs";
+import { existsSync, openSync, readFileSync, readSync, closeSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 const failures = [];
+const reference = JSON.parse(
+  readFileSync(new URL("../test/fixtures/voice-reference.json", import.meta.url), "utf8"),
+);
+const frames = Buffer.from(reference.base64, "base64");
 
 // The first 4 MB of the fixture cover signon: protobuf decoding, snappy
 // string tables, datatables and early entities. Skipped without Git LFS.
@@ -32,8 +37,14 @@ if (existsSync(FIXTURE)) {
   if (n < 1072) head = undefined; // LFS pointer, not the demo
 }
 
-/** Parse the fixture head and check signon produced real state. */
-function exercise(mod) {
+/** Check both frames against native CELT, even when the LFS fixture is absent. */
+async function exercise(mod) {
+  const decoder = await mod.createVoiceDecoder();
+  const pcm = decoder.decode(frames);
+  if (pcm.length !== 1024 || !pcm.every(Number.isFinite)) throw new Error("invalid voice output");
+  for (const { index, value } of reference.samples) {
+    if (Math.abs(pcm[index] - value) > 1e-5) throw new Error(`wrong voice sample at ${index}`);
+  }
   if (head === undefined) return;
   const parser = new mod.DemoParser(head.slice());
   let tables = 0;
@@ -50,7 +61,7 @@ async function check(label, load, expected) {
     for (const name of expected) {
       if (mod[name] === undefined) failures.push(`${label}: missing export "${name}"`);
     }
-    exercise(mod);
+    await exercise(mod);
     console.log(`ok   ${label}`);
   } catch (err) {
     failures.push(`${label}: ${err.code ?? ""} ${err.message}`);
@@ -58,7 +69,7 @@ async function check(label, load, expected) {
   }
 }
 
-const core = ["DemoParser", "parseDemo"];
+const core = ["DemoParser", "parseDemo", "createVoiceDecoder", "voiceSpeeches"];
 
 await check("esm  counter-strike-demo-parser", () => import("counter-strike-demo-parser"), core);
 await check("cjs  counter-strike-demo-parser", () => require("counter-strike-demo-parser"), core);

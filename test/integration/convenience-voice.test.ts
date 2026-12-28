@@ -6,13 +6,21 @@
  *   - vaudio_celt geometry: 64-byte frames, 512 samples, 22050 Hz
  *   - every speaker resolves to a roster entry with a SteamID
  *   - sample clock and sequence bytes advance with the payload
+ *   - speeches hold every message once and preserve packet-loss gaps
  *   - columns are right-sized, transferable and structured-cloneable
  */
 import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DemoParser } from "../../src/node.js";
-import { NO_PLAYER, VoiceFormat, voiceBuffers, voiceFrame } from "../../src/browser.js";
+import {
+  NO_PLAYER,
+  VoiceFormat,
+  createVoiceDecoder,
+  voiceBuffers,
+  voiceFrame,
+  voiceSpeeches,
+} from "../../src/browser.js";
 import type { DemoResult, PlayerVoice } from "../../src/browser.js";
 import { fixtureAvailable } from "./_fixture.js";
 
@@ -94,7 +102,7 @@ describe.skipIf(!fixtureAvailable)("DemoResult.voice (de_nuke)", () => {
       if (prev !== undefined && voice.sectionNumber[prev] === voice.sectionNumber[i]) {
         compared++;
         const frames = voice.size[prev]! / voice.frameBytes;
-        const step = voice.sampleOffset[i]! - voice.sampleOffset[prev]!;
+        const step = (voice.sampleOffset[i]! - voice.sampleOffset[prev]!) >>> 0;
         const bytes = voice.sequenceBytes[i]! - voice.sequenceBytes[prev]!;
         expect(step).toBeGreaterThanOrEqual(frames * voice.frameSamples);
         expect(bytes).toBeGreaterThanOrEqual(voice.size[i]!);
@@ -104,6 +112,37 @@ describe.skipIf(!fixtureAvailable)("DemoResult.voice (de_nuke)", () => {
     }
     // Almost every message follows the previous one with no lost frames.
     expect(exact).toBeGreaterThan(compared * 0.99);
+  });
+
+  it("decodes every speech and preserves all 25 lost frames as silence", async () => {
+    const speeches = voiceSpeeches(voice);
+    expect(speeches).toHaveLength(559);
+    const rows = speeches.flatMap((s) => s.rows).sort((a, b) => a - b);
+    expect(rows).toEqual(Array.from({ length: voice.length }, (_, i) => i));
+
+    const decoder = await createVoiceDecoder();
+    let lost = 0;
+    for (const speech of speeches) {
+      const samples = decoder.decodeSpeech(voice, speech);
+      expect(samples.length).toBe(speech.sampleCount);
+      const energy = samples.reduce((sum, s) => sum + s * s, 0);
+      expect(Number.isFinite(energy)).toBe(true);
+      expect(energy).toBeGreaterThan(0);
+      // Check placement independently against the section's cumulative bytes.
+      const first = speech.rows[0]!;
+      const base = voice.sequenceBytes[first]! - voice.size[first]!;
+      let end = 0;
+      for (const row of speech.rows) {
+        const start = ((voice.sequenceBytes[row]! - voice.size[row]! - base) / 64) * 512;
+        if (start > end) {
+          expect(samples.subarray(end, start).every((s) => s === 0)).toBe(true);
+          lost += (start - end) / 512;
+        }
+        end = start + (voice.size[row]! / 64) * 512;
+      }
+      expect(samples.length).toBe(end);
+    }
+    expect(lost).toBe(25);
   });
 
   it("has right-sized, independently transferable columns", () => {

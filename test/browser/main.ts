@@ -6,6 +6,7 @@
  *   ?cancel=1                cancel after the first progress message instead
  */
 import type { DemoResult } from "counter-strike-demo-parser";
+import reference from "../fixtures/voice-reference.json";
 
 interface Summary {
   status: "running" | "done" | "cancelled" | "error";
@@ -22,6 +23,7 @@ interface Summary {
   hits?: number;
   voiceMessages?: number;
   voiceBytes?: number;
+  voiceDecoded?: boolean;
   workerBytesAfterTransfer?: number;
   receivedTypedArray?: boolean;
 }
@@ -42,6 +44,7 @@ worker.onmessage = (event: MessageEvent) => {
     }
   } else if (msg.type === "done") {
     const result = msg.result as DemoResult;
+    const pcm = msg.pcm as Float32Array<ArrayBuffer>;
     Object.assign(summary, {
       fetchedMs: Math.round(msg.fetchedMs),
       parseMs: Math.round(msg.parseMs),
@@ -54,6 +57,11 @@ worker.onmessage = (event: MessageEvent) => {
       hits: result.hits.length,
       voiceMessages: result.voice!.length,
       voiceBytes: result.voice!.data.length,
+      voiceDecoded:
+        pcm instanceof Float32Array &&
+        pcm.length === 1024 &&
+        pcm.every(Number.isFinite) &&
+        reference.samples.every(({ index, value }) => Math.abs(pcm[index]! - value) < 1e-5),
       receivedTypedArray:
         result.positions!.x instanceof Float32Array &&
         result.shots.x instanceof Float32Array &&

@@ -10,24 +10,16 @@
  *   3. Runs installed Google Chrome (headless) through playwright-core.
  *   4. Checks the worker's rounds / kills / grenades / shots / hits / voice
  *      against a Node parse of the same file, that positions, shots, hits and
- *      voice arrived as transferred typed arrays,
+ *      voice and native-reference CELT samples arrived as transferred typed arrays,
  *      and that cancelling mid-parse rejects with AbortError.
  *   5. Reports fetch + parse time and the peak RSS of the page's renderer
- *      process (which hosts the worker), sampled every 100 ms.
+ *      process (which hosts the worker), sampled every 100 ms on Unix.
  *
  * Usage (after `npm run build`; wired as `npm run test:browser`):
  *   node scripts/browser-smoke.mjs [path/to/demo.dem]
  * Defaults to the de_nuke fixture. Set CHROME_PATH to use another binary.
  */
-import {
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-} from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -47,13 +39,8 @@ if (!existsSync(join(repo, "dist", "browser.js"))) {
   process.exit(1);
 }
 
-// Resolve the package by name, exactly like a consumer project would.
-const link = join(pageRoot, "node_modules", "counter-strike-demo-parser");
-mkdirSync(dirname(link), { recursive: true });
-if (!existsSync(link)) symlinkSync(repo, link, "dir");
-
-// Expected values from the Node build.
-const { parseDemo } = await import(join(repo, "dist", "index.js"));
+// The worker uses the package's self-reference through the browser export.
+const { parseDemo } = await import("../dist/index.js");
 const expected = await parseDemo(demoPath, { collectVoice: true });
 
 const outDir = mkdtempSync(join(tmpdir(), "csdp-browser-"));
@@ -119,9 +106,12 @@ async function run(query) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   let peakRss = 0;
-  const sampler = setInterval(() => {
-    peakRss = Math.max(peakRss, rendererRssMb(browserServer.process().pid));
-  }, 100);
+  const sampler =
+    process.platform === "win32"
+      ? undefined
+      : setInterval(() => {
+          peakRss = Math.max(peakRss, rendererRssMb(browserServer.process().pid));
+        }, 100);
   await page.goto(`${baseUrl}${query}`);
   await page.waitForFunction(() => window.smoke?.status !== "running", null, {
     timeout: 300_000,
@@ -129,7 +119,8 @@ async function run(query) {
   clearInterval(sampler);
   const summary = await page.evaluate(() => window.smoke);
   await page.close();
-  return { summary: { ...summary, peakRendererRssMb: Math.round(peakRss) }, errors };
+  if (sampler) summary.peakRendererRssMb = Math.round(peakRss);
+  return { summary, errors };
 }
 
 try {
@@ -152,6 +143,7 @@ try {
     s.voiceMessages === expected.voice.length && s.voiceBytes === expected.voice.data.length,
   );
   check("progress reported", s.progressMessages > 1);
+  check("worker CELT samples match the native decoder", s.voiceDecoded === true);
   check("positions, shots, hits and voice arrived as typed arrays", s.receivedTypedArray === true);
   check("columns transferred, not copied", s.workerBytesAfterTransfer === 0);
 

@@ -1,6 +1,6 @@
 {
   "name": "counter-strike-demo-parser",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "TypeScript library for parsing CS:GO .dem files. Streaming event-emitter architecture, fully typed, minimal dependencies.",
   "author": "Yaroslav Pakhaliuk",
   "license": "MIT",
@@ -70,6 +70,7 @@
     "native/binding.gyp",
     "native/src",
     "native/README.md",
+    "voice-decoder/COPYING",
     "LICENSE",
     "README.md",
     "CHANGELOG.md"

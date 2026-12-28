@@ -4,12 +4,14 @@
  * through package.json "exports" with the "browser" condition.
  */
 import {
+  createVoiceDecoder,
   hitBuffers,
   parseDemo,
   positionBuffers,
   shotBuffers,
   voiceBuffers,
 } from "counter-strike-demo-parser";
+import reference from "../fixtures/voice-reference.json";
 
 let controller: AbortController | undefined;
 
@@ -32,13 +34,17 @@ self.onmessage = async (event: MessageEvent) => {
       onProgress: (p) => self.postMessage({ type: "progress", fraction: p.fraction }),
     });
     const parseMs = performance.now() - started - fetchedMs;
+    // Exercise WASM in the actual worker, even for a demo without voice.
+    const decoder = await createVoiceDecoder();
+    const pcm = decoder.decode(Uint8Array.from(atob(reference.base64), (c) => c.charCodeAt(0)));
     const transfer = [
       ...positionBuffers(result.positions!),
       ...shotBuffers(result.shots),
       ...hitBuffers(result.hits),
       ...voiceBuffers(result.voice!),
+      pcm.buffer,
     ];
-    self.postMessage({ type: "done", result, fetchedMs, parseMs }, { transfer });
+    self.postMessage({ type: "done", result, pcm, fetchedMs, parseMs }, { transfer });
     // After a transfer the worker's copies are detached (zero-copy hand-off).
     self.postMessage({
       type: "detached",
@@ -46,7 +52,8 @@ self.onmessage = async (event: MessageEvent) => {
         result.positions!.x.byteLength +
         result.shots.x.byteLength +
         result.hits.victimX.byteLength +
-        result.voice!.data.byteLength,
+        result.voice!.data.byteLength +
+        pcm.byteLength,
     });
   } catch (err) {
     self.postMessage({ type: "error", name: (err as Error).name, message: String(err) });
