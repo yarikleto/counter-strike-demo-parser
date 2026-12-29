@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
-## [Unreleased]
+## [0.7.1] — 2026-12-29
 
 ### Fixed
 - `demo.rounds`: a round whose `round_end` is missing from the recording (GOTV
