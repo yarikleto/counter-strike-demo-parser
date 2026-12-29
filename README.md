@@ -515,7 +515,10 @@ A round opens on `round_start` or `begin_new_match` and ends on `round_end`.
 A `round_end` is never dropped, even when its round started before the
 recording (GOTV demos recorded from the live round often lack round 1's
 `round_start`); only warmup and the "Game Commencing" pseudo round end are
-skipped. When `begin_new_match` restarts the match (for example
+skipped. GOTV recordings can lack a `round_end`, or a whole stretch of a match:
+such a round is closed when the engine's round count moves on, with
+`endReason: undefined` and the winner read off the scoreboard (`undefined` if
+it doesn't tell). When `begin_new_match` restarts the match (for example
 `mp_restartgame` after a first round), the engine resets the scoreboard;
 rounds played before it stay in `rounds` with `voided: true` and don't count
 toward `score`. Deciding which restart starts "the" match is up to you.

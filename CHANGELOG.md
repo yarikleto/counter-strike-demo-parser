@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0 caveat: minor versions may include breaking API changes while the
 public surface stabilises.
 
+## [Unreleased]
+
+### Fixed
+- `demo.rounds`: a round whose `round_end` is missing from the recording (GOTV
+  can skip events and whole stretches of a match) was dropped, or its kills
+  and stats were added to the next round. It now gets its own summary, with
+  `endReason: undefined` and the winner read off the scoreboard.
+  `DamageMatrix` and `EconomyTracker` follow the same rule, so their round
+  indices still match.
+
 ## [0.7.0] — 2026-12-29
 
 ### Added

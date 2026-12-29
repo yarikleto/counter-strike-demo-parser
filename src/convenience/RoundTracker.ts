@@ -20,6 +20,11 @@
  *                         `round_end`; it is held on the open window and
  *                         attached when the round closes. An MVP arriving after
  *                         the close attaches to the most recent round.
+ *   - `tickEnd`         → notices a round whose `round_end` is missing from the
+ *                         recording: `gameRules.totalRoundsPlayed` moved on
+ *                         while the window was still open. The round is closed
+ *                         there and a new window opens, so its events are not
+ *                         counted towards the next round.
  *   - All other events (kills, hurts, bomb events, purchases) accumulate into
  *     `current` only when `current !== null`.
  *
@@ -107,9 +112,16 @@ export interface RoundSummary {
    * completed rounds). We add 1 to produce the human-readable round number.
    */
   readonly number: number;
-  /** Winning team side (`TeamSide.T`, `TeamSide.CT`). */
+  /**
+   * Winning team side (`TeamSide.T`, `TeamSide.CT`). When the recording lacks
+   * this round's `round_end`, taken from the scoreboard, or `undefined` if
+   * the scoreboard does not tell.
+   */
   readonly winner: TeamSide | undefined;
-  /** Round end reason (`RoundEndReason` value, or raw number for unknown codes). */
+  /**
+   * Round end reason (`RoundEndReason` value, or raw number for unknown
+   * codes). `undefined` when the recording lacks this round's `round_end`.
+   */
   readonly endReason: RoundEndReason | number | undefined;
   /** Player awarded MVP for this round, if any. */
   mvp: PlayerRef | undefined;
@@ -117,7 +129,11 @@ export interface RoundSummary {
   readonly startTick: number;
   /** Tick of `round_freeze_end` (buy time over), if observed. */
   freezeEndTick: number | undefined;
-  /** Tick of `round_end`. */
+  /**
+   * Tick of `round_end`. When the recording lacks it: the tick at which the
+   * engine's round counter was seen to have moved on (after a gap in the
+   * recording, the first tick that follows the gap).
+   */
   readonly endTick: number;
   /** Kills of this round, in wire order (same objects as `DemoResult.kills`). */
   readonly kills: KillRecord[];
@@ -157,6 +173,18 @@ interface RoundInProgress {
   /** Keyed by roster index. */
   readonly players: Map<number, RoundPlayerStats>;
   readonly bombEvents: RoundBombEvents;
+  /** Engine state at the end of the first tick of this window. */
+  opening: EngineRoundState | undefined;
+}
+
+/** What the engine's entities say about the match at the end of a tick. */
+export interface EngineRoundState {
+  /** `gameRules.totalRoundsPlayed`. */
+  readonly roundsPlayed: number;
+  /** `gameRules.gamePhase`; teams swap sides (and scores) between halves. */
+  readonly gamePhase: number;
+  /** Scores of the team entities. */
+  readonly score: MatchScore | undefined;
 }
 
 /**
@@ -175,6 +203,8 @@ export class ConvenienceRoundTracker {
   private isWarmup: () => boolean = () => false;
   /** Tick of the most recent `round_end`; start of a synthesized window. */
   private lastEndTick = 0;
+  /** Last round closed without a `round_end`, until the scoreboard shows its winner. */
+  private undecided: { index: number; opening: EngineRoundState } | null = null;
   private parser: DemoParser | null = null;
   private roster: PlayerRoster | null = null;
 
@@ -195,6 +225,16 @@ export class ConvenienceRoundTracker {
     parser.on("player_hurt", (e) => this.onHurt(e));
     parser.on("round_mvp", (e) => this.onMvp(e));
     parser.on("itemPurchased", (e) => this.onItemPurchase(e));
+    parser.on("tickEnd", () => {
+      if (this.current === null && this.undecided === null) return;
+      const rules = parser.gameRules;
+      if (rules === undefined) return;
+      this.onTickEnd({
+        roundsPlayed: rules.totalRoundsPlayed,
+        gamePhase: rules.gamePhase,
+        score: this.teamScores(),
+      });
+    });
   }
 
   /** Return the accumulated list of completed `RoundSummary` objects. */
@@ -219,6 +259,7 @@ export class ConvenienceRoundTracker {
     // the window again at its own tick. Rounds already played before a
     // restart no longer count on the scoreboard.
     for (const round of this.rounds) round.voided = true;
+    this.undecided = null;
     this.current = this.openWindow(this.getTick());
   }
 
@@ -235,8 +276,71 @@ export class ConvenienceRoundTracker {
       // mid-round). Keep it — a round with a round_end is never dropped.
       this.current = this.openWindow(this.lastEndTick);
     }
-    const current = this.current;
+    // gameRules.totalRoundsPlayed is 0-based and increments AFTER round_end.
+    // At the moment round_end fires, the value equals the number of rounds
+    // that have been completed BEFORE this one. Adding 1 gives the 1-based
+    // number of the round that just ended.
+    this.undecided = null;
+    this.closeRound(this.current, e.roundNumber + 1, e.winner, e.reason, this.scoreAfter(e.winner));
+    this.current = null;
+  }
 
+  /**
+   * Close a round whose `round_end` the recording lacks (GOTV can skip events
+   * and whole stretches of a match). Called after each tick is fully applied.
+   */
+  onTickEnd(state: EngineRoundState): void {
+    this.decideWinner(state);
+
+    const current = this.current;
+    if (current === null) return;
+    const opening = current.opening;
+    // A lower count is a match restart: start over from it.
+    if (opening === undefined || state.roundsPlayed < opening.roundsPlayed) {
+      current.opening = state;
+      return;
+    }
+    if (state.roundsPlayed === opening.roundsPlayed) return;
+
+    this.closeRound(current, opening.roundsPlayed + 1, undefined, undefined, undefined);
+    this.undecided = { index: this.rounds.length - 1, opening };
+    this.decideWinner(state);
+    // After a gap in the recording the next round is already being played and
+    // its `round_start` is lost too. Otherwise `round_start` replaces this.
+    this.current = this.openWindow(this.getTick());
+    this.current.opening = state;
+  }
+
+  /** Read the winner of an {@link undecided} round off the scoreboard once it changes. */
+  private decideWinner(state: EngineRoundState): void {
+    if (this.undecided === null) return;
+    const { index, opening } = this.undecided;
+    const before = opening.score;
+    const after = state.score;
+    if (before === undefined || after === undefined) return;
+    if (after.ct === before.ct && after.t === before.t && state.gamePhase === opening.gamePhase) {
+      return; // The engine updates the score a moment after the round count.
+    }
+    this.undecided = null;
+    // Sides swapped, or several rounds lost at once: the score does not tell.
+    if (state.gamePhase !== opening.gamePhase) return;
+    const ct = after.ct - before.ct;
+    const t = after.t - before.t;
+    if (ct + t !== 1 || ct < 0 || t < 0) return;
+    this.rounds[index] = {
+      ...this.rounds[index]!,
+      winner: ct === 1 ? TeamSide.CT : TeamSide.T,
+      score: after,
+    };
+  }
+
+  private closeRound(
+    current: RoundInProgress,
+    number: number,
+    winner: TeamSide | undefined,
+    endReason: RoundEndReason | number | undefined,
+    score: MatchScore | undefined,
+  ): void {
     // Close every player's economy with the money they hold now.
     if (this.parser !== null) {
       for (const player of this.parser.players) {
@@ -248,13 +352,9 @@ export class ConvenienceRoundTracker {
     }
 
     const summary: RoundSummary = {
-      // gameRules.totalRoundsPlayed is 0-based and increments AFTER round_end.
-      // At the moment round_end fires, the value equals the number of rounds
-      // that have been completed BEFORE this one. Adding 1 gives the 1-based
-      // number of the round that just ended.
-      number: e.roundNumber + 1,
-      winner: e.winner,
-      endReason: e.reason,
+      number,
+      winner,
+      endReason,
       mvp: current.mvp,
       startTick: current.startTick,
       freezeEndTick: current.freezeEndTick,
@@ -262,13 +362,12 @@ export class ConvenienceRoundTracker {
       kills: current.kills,
       players: [...current.players.values()],
       bombEvents: current.bombEvents,
-      score: this.scoreAfter(e.winner),
+      score,
       voided: false,
     };
 
     this.rounds.push(summary);
     this.lastEndTick = summary.endTick;
-    this.current = null;
   }
 
   /** Account a kill record to the open round. */
@@ -331,6 +430,16 @@ export class ConvenienceRoundTracker {
    * ticks later), so the winner's point is added here.
    */
   private scoreAfter(winner: TeamSide): MatchScore | undefined {
+    const score = this.teamScores();
+    if (score === undefined) return undefined;
+    return {
+      ct: score.ct + (winner === TeamSide.CT ? 1 : 0),
+      t: score.t + (winner === TeamSide.T ? 1 : 0),
+    };
+  }
+
+  /** Scores the team entities hold now. */
+  private teamScores(): MatchScore | undefined {
     if (this.parser === null) return undefined;
     let ct: number | undefined;
     let t: number | undefined;
@@ -339,10 +448,7 @@ export class ConvenienceRoundTracker {
       else if (team.team === TeamSide.T) t = team.score;
     }
     if (ct === undefined || t === undefined) return undefined;
-    return {
-      ct: ct + (winner === TeamSide.CT ? 1 : 0),
-      t: t + (winner === TeamSide.T ? 1 : 0),
-    };
+    return { ct, t };
   }
 
   private openWindow(startTick: number): RoundInProgress {
@@ -353,6 +459,7 @@ export class ConvenienceRoundTracker {
       kills: [],
       players: new Map(),
       bombEvents: { plants: [], defuses: [], explosions: [] },
+      opening: undefined,
     };
     if (this.parser !== null) {
       // Snapshot every T/CT player's money as the round's start money.

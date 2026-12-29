@@ -16,6 +16,7 @@
 
 import { describe, it, expect } from "vitest";
 import { ConvenienceRoundTracker } from "../../../src/convenience/RoundTracker.js";
+import type { EngineRoundState } from "../../../src/convenience/RoundTracker.js";
 import { TeamSide } from "../../../src/enums/TeamSide.js";
 import { RoundEndReason } from "../../../src/enums/RoundEndReason.js";
 import type { RoundStartEvent } from "../../../src/events/enrichers/roundStart.js";
@@ -484,5 +485,77 @@ describe("ConvenienceRoundTracker", () => {
       [1, false],
       [2, false],
     ]);
+  });
+
+  describe("round_end missing from the recording", () => {
+    const state = (
+      roundsPlayed: number,
+      ct: number,
+      t: number,
+      gamePhase = 2,
+    ): EngineRoundState => ({ roundsPlayed, gamePhase, score: { ct, t } });
+
+    it("closes the round when the round count moves on, and takes the winner from the score", () => {
+      const tracker = new ConvenienceRoundTracker();
+      tracker.onRoundStart(makeRoundStart(0));
+      tracker.onTickEnd(state(0, 0, 0));
+      tracker.onKill(makePlayerDeath(makePlayer(1), makePlayer(2)));
+      tracker.onTickEnd(state(1, 0, 0)); // the count moves first ...
+      tracker.onTickEnd(state(1, 0, 1)); // ... the score a few ticks later
+      tracker.onRoundStart(makeRoundStart(1));
+      tracker.onTickEnd(state(1, 0, 1));
+      tracker.onRoundEnd(makeRoundEnd(1));
+
+      const rounds = tracker.snapshot();
+      expect(rounds.map((r) => [r.number, r.kills.length, r.winner])).toEqual([
+        [1, 1, TeamSide.T],
+        [2, 0, TeamSide.CT],
+      ]);
+      expect(rounds[0]!.endReason).toBeUndefined();
+      expect(rounds[0]!.score).toEqual({ ct: 0, t: 1 });
+    });
+
+    it("does not merge two rounds when a gap swallows round_end and the next round_start", () => {
+      const tracker = new ConvenienceRoundTracker();
+      tracker.onRoundStart(makeRoundStart(28));
+      tracker.onTickEnd(state(28, 14, 14, 3));
+      tracker.onKill(makePlayerDeath(makePlayer(1), makePlayer(2)));
+      tracker.onTickEnd(state(29, 15, 14, 3)); // first tick after the gap
+      tracker.onKill(makePlayerDeath(makePlayer(2), makePlayer(1)));
+      tracker.onKill(makePlayerDeath(makePlayer(3), makePlayer(1)));
+      tracker.onRoundEnd(makeRoundEnd(29));
+
+      expect(tracker.snapshot().map((r) => [r.number, r.kills.length, r.winner])).toEqual([
+        [29, 1, TeamSide.CT],
+        [30, 2, TeamSide.CT],
+      ]);
+    });
+
+    it("leaves the winner undefined when the teams swapped sides in the gap", () => {
+      const tracker = new ConvenienceRoundTracker();
+      tracker.onRoundStart(makeRoundStart(14));
+      tracker.onTickEnd(state(14, 7, 7, 2));
+      tracker.onTickEnd(state(15, 7, 8, 3)); // CT won 8:7, then the scores swapped
+
+      expect(tracker.snapshot().map((r) => [r.number, r.winner])).toEqual([[15, undefined]]);
+    });
+
+    it("does not add rounds when round_end is present or the match restarts", () => {
+      const tracker = new ConvenienceRoundTracker();
+      tracker.onRoundStart(makeRoundStart(0));
+      tracker.onTickEnd(state(0, 0, 0));
+      tracker.onRoundEnd(makeRoundEnd(0));
+      tracker.onTickEnd(state(1, 0, 0));
+      tracker.onTickEnd(state(1, 1, 0));
+      tracker.onBeginNewMatch({ eventName: "begin_new_match", eventId: 10 });
+      tracker.onTickEnd(state(1, 1, 0));
+      tracker.onTickEnd(state(0, 0, 0));
+      tracker.onRoundEnd(makeRoundEnd(0));
+
+      expect(tracker.snapshot().map((r) => [r.number, r.voided])).toEqual([
+        [1, true],
+        [1, false],
+      ]);
+    });
   });
 });

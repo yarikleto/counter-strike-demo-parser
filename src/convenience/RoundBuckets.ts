@@ -15,6 +15,9 @@
  *     recorded from the live round can lack round 1's `round_start` — unless
  *     GameRules reports warmup or it is the "Game Commencing" pseudo round
  *     end ({@link isMatchRoundEnd}).
+ *   - When `gameRules.totalRoundsPlayed` moves on while a round is open, its
+ *     `round_end` is missing from the recording: the round is committed there
+ *     and the next one opens.
  *
  * Index `n` is the n-th committed round; while a round is open it is
  * addressable at index `committed.length`, so callers can read the round in
@@ -39,6 +42,8 @@ export function isMatchRoundEnd(
 
 export class RoundBuckets<T> {
   private current: T | undefined;
+  /** `totalRoundsPlayed` at the end of the open round's first tick. */
+  private openedAt: number | undefined;
   private readonly committed: T[] = [];
   private isWarmup: () => boolean = () => false;
 
@@ -57,10 +62,27 @@ export class RoundBuckets<T> {
     parser.on("round_start", () => this.open());
     parser.on("begin_new_match", () => this.open());
     parser.on("round_end", (e) => this.close(e));
+    parser.on("tickEnd", () => {
+      const rules = this.current === undefined ? undefined : parser.gameRules;
+      if (rules !== undefined) this.onRoundsPlayed(rules.totalRoundsPlayed);
+    });
+  }
+
+  /** The engine's round count at the end of a tick. */
+  onRoundsPlayed(count: number): void {
+    if (this.current === undefined) return;
+    // A lower count is a match restart: start over from it.
+    if (this.openedAt === undefined || count < this.openedAt) this.openedAt = count;
+    if (count === this.openedAt) return;
+    this.onClose?.(this.current);
+    this.committed.push(this.current);
+    this.open();
+    this.openedAt = count;
   }
 
   open(): void {
     this.current = this.create(false);
+    this.openedAt = undefined;
   }
 
   close(e: Pick<RoundEndEvent, "reason">): void {

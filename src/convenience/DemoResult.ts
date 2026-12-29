@@ -86,7 +86,8 @@ export interface DemoResult {
   /** All kills, in wire order. */
   readonly kills: KillRecord[];
   /**
-   * Per-round summaries, one per `round_end` of the match (warmup excluded).
+   * Per-round summaries, one per round of the match (warmup excluded).
+   * A round whose `round_end` is missing from the recording has no `endReason`.
    * Rounds voided by a later match restart are kept with `voided: true`.
    */
   readonly rounds: RoundSummary[];
